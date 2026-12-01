@@ -496,8 +496,9 @@ function render_gantt() {
   scroll.replaceChildren(grid);
   scroll.scrollLeft = keepLeft;
   scroll.scrollTop = keepTop;
-  if (gantt.filter.hideDone) draw_progress_line(grid, rowsEl, ctx);
   draw_dependency_arrows(grid, rowsEl, ctx);
+  // イナズマ線は矢印より上に描く（線は押せないので、矢印のクリックは邪魔しない）
+  if (gantt.filter.hideDone) draw_progress_line(grid, rowsEl, ctx);
   render_inbox_pane();
 }
 
@@ -643,15 +644,18 @@ const ARROW_HALF = 4; // 矢印の先の幅の半分
 /// 2 点を結ぶ線。横向きに出て、横向きに (x2, y2) に入る。
 /// 戻る向き（back）は、一度右へ出て行の間を左へ戻り、後のバーの始まりよりさらに左まで戻ってから、
 /// 左から入るはっきりした S 字にする（なだらかな曲線だとバーに重なって見づらいため）
-function curve_path(x1, y1, x2, y2, back = false) {
+function curve_path(x1, y1, x2, y2, back = false, half = 15) {
+  // 曲がりの大きさは 1 日の幅に合わせる（縮尺が小さいとき、決まった大きさで曲げると大きく膨らんでバーに被るため）
   if (back) {
-    const k = 14;
-    const ym = (y1 + y2) / 2;
-    const xa = x2 - Math.max(16, GANTT_DAY_W); // 入る前に戻る位置
+    const k = Math.max(6, Math.min(14, GANTT_DAY_W));
+    // 横に戻る線は、後のタスクの行のすぐ上（上へ戻るときはすぐ下）の行の境目を通す。
+    // 2 行の中間を通すと、間に挟まった行のバーの真ん中を横切ることがあるため（行の境目にはバーがない）
+    const ym = y2 > y1 ? y2 - half : y2 + half;
+    const xa = x2 - Math.max(8, Math.min(16, GANTT_DAY_W)); // 入る前に戻る位置
     return `M ${x1} ${y1} C ${x1 + k} ${y1}, ${x1 + k} ${ym}, ${x1} ${ym} L ${xa} ${ym} ` +
       `C ${xa - k} ${ym}, ${xa - k} ${y2}, ${xa} ${y2} L ${x2} ${y2}`;
   }
-  const dx = Math.max(24, Math.abs(x2 - x1) / 2);
+  const dx = Math.max(Math.min(24, Math.max(6, GANTT_DAY_W)), Math.abs(x2 - x1) / 2);
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
@@ -663,8 +667,10 @@ function arrow_head(x, y, cls) {
 /// 先のタスクのバーの終わりから、後のタスクのバーの始まりへ矢印を引く。順番が逆なら赤
 function draw_dependency_arrows(grid, rowsEl, ctx) {
   const rowY = new Map();
+  let half = 15; // 行の高さの半分
   for (const r of rowsEl.querySelectorAll(".gantt_row[data-task_id]")) {
     rowY.set(Number(r.dataset.task_id), r.offsetTop + r.offsetHeight / 2);
+    half = r.offsetHeight / 2;
   }
   const layer = svg("svg", { class: "dep_layer", width: ctx.width, height: rowsEl.offsetHeight });
   layer.style.left = "var(--gantt_name_w)";
@@ -678,12 +684,13 @@ function draw_dependency_arrows(grid, rowsEl, ctx) {
     // 矢印は必ず後のバーの始まりに向ける。始まりが先のバーの終わりより左なら（同じ日の引き継ぎや、先が完了して
     // 問題でなくなったものも含め）戻る S 字で入る。赤くするのは問題があるとき（broken）だけ
     const x2 = ctx.x_of(b.start);
-    const back = x2 - ARROW_LEN < x1;
+    // 少しだけ左へ戻る程度（1 日の幅か 12px 以内）なら、S 字にせず斜めに下ろす（小さな S 字は込み合って見づらい）
+    const back = x2 - ARROW_LEN < x1 - Math.max(12, GANTT_DAY_W);
     // 線は矢印の先の付け根の真ん中で終え、その先に矢印の先を描く（線が矢印の先に重ならないように）
     const y2 = rowY.get(post.id);
     const group = svg("g", { class: "dep" + (broken ? " broken" : "") });
     const path = svg("path", {
-      d: curve_path(x1, rowY.get(pre.id), x2 - ARROW_LEN, y2, back),
+      d: curve_path(x1, rowY.get(pre.id), x2 - ARROW_LEN, y2, back, half),
       class: "dep_line" + (broken ? " broken" : ""),
     });
     group.append(path, arrow_head(x2, y2, "dep_head" + (broken ? " broken" : "")));
