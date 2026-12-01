@@ -1,11 +1,24 @@
 :root {
+  color-scheme: light; /* 明るい表示だけ（暗い表示は持たない） */
   --tag_s: 70%;
   --tag_bg_l: 92%;
   --tag_fg_l: 30%;
   --gantt_name_w: 340px;
-  --bar_done: #8fcca6;
-  --done_fg: #2e7d4f;
-  --bar_todo: #9dbcf0;
+  /* 色の役割（増やさないこと。足すときはこの表を見直す）
+     青（--accent）　　：操作の色（ボタン・選択・フォーカス）と、作業中のバー・◆。例外：工数記録の積み上げ棒と行の名前は、タスクを見分けるための 16 色（work.js の WORK_COLORS）を順に使う
+     薄い青（--bar_todo）：未着手のバー
+     灰（--bar_done / --done_fg）：完了（目立たせない）
+     墨（--ink）　　　：今日（今日の線・予定どおりのイナズマ線・今日の日付）と ▶ 次の予定
+     赤（--danger）　　：遅れ・問題（期限切れ・遅れのイナズマ線・順番が逆・収まらない・詰め込みすぎ・削除）
+     緑（--good）　　　：進んでいる・済んでいる（進みのイナズマ線・記録済み・見積もりどおり・Jira 送信済み）
+     橙（--warn）　　　：注意（開始遅れ・見積もりなし・要確認・Jira の未紐付け・更新）
+     水色（--today）　　：ヘッダーの「今日すること」だけ */
+  --bar_done: #c9ced5;
+  --done_fg: #6a737d;
+  --bar_todo: #a9c3ee;
+  --ink: #2d333b;
+  --good: #1a7f37;
+  --warn: #b26a00;
   --weekend: rgba(0, 0, 0, 0.035);
   --row_hover: #edf3fd;
   --row_selected: #d5e4fb;
@@ -18,35 +31,9 @@
   --frame: #b9c2cc; /* 線表・未分類の表の外枠（行の区切りより濃く） */
   --accent: #2f6fde;
   --accent_soft: #e5eefc;
-  --doing: #b76e00;
-  --danger: #c62828;
+  --danger: #cf222e;
+  --today: #0a8fb8;
   --drop: #2f6fde;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --tag_s: 40%;
-    --tag_bg_l: 24%;
-    --tag_fg_l: 82%;
-    --bar_todo: #3d5f99;
-    --bar_done: #3f7d58;
-    --done_fg: #7fd3a0;
-    --weekend: rgba(255, 255, 255, 0.035);
-    --row_hover: #232c38;
-    --row_selected: #2b4268;
-    --bg: #15181c;
-    --panel: #1d2126;
-    --text: #e6e8eb;
-    --muted: #9aa3ad;
-    --border: #343a42;
-    --row_line: #262c33;
-    --frame: #4a525c;
-    --accent: #6ea0ff;
-    --accent_soft: #233452;
-    --doing: #e0a040;
-    --danger: #ef6b6b;
-    --drop: #6ea0ff;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -248,7 +235,7 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
   border-radius: 10px;
   border: 1px solid currentColor;
 }
-.badge.doing { color: var(--doing); }
+.badge.doing { color: var(--accent); }
 
 .note_mark { flex: none; color: var(--muted); font-size: 12px; }
 
@@ -399,7 +386,7 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
   padding: 0 6px;
 }
 .agenda_row .kind.next_action { color: var(--accent); border-color: currentColor; }
-.agenda_row .kind.doing { color: var(--doing); border-color: currentColor; }
+.agenda_row .kind.doing { color: var(--accent); border-color: currentColor; }
 .agenda_row .main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 4px; }
 .agenda_row .crumb { color: var(--muted); font-size: 12px; margin-left: 8px; }
 .row.flash { animation: flash 1.2s ease-out; }
@@ -421,9 +408,51 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
 .gantt_toolbar { display: flex; align-items: center; gap: 6px; padding: 4px 16px 8px; flex-wrap: wrap; }
 .gantt_toolbar .small_button { border-color: var(--border); }
 .gantt_range { color: var(--muted); font-size: 12px; margin-left: 6px; }
-.gantt_legend { margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+/* 左に操作の 2 段、右上に凡例。凡例は右の欄の中で折り返し、左の段の並びを崩さない */
+.gantt_head { display: flex; align-items: flex-start; }
+.gantt_head_left { flex: 0 1 auto; min-width: 0; }
+.gantt_legend {
+  flex: 1 1 0; min-width: 280px; margin-left: auto; padding: 8px 24px 0 8px;
+  display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 4px;
+  font-size: 12px; color: var(--muted); white-space: nowrap;
+}
 .legend_bar { display: inline-block; width: 18px; height: 8px; border-radius: 3px; margin-left: 8px; }
 .legend_bar.todo { background: var(--bar_todo); }
+.legend_line { display: inline-block; width: 18px; height: 0; margin-left: 8px; vertical-align: middle; border-top: 2px solid var(--ink); }
+/* 依存関係の矢印（灰の実線）と、順番が逆の矢印（赤の破線）。先に矢印の先を付ける */
+.legend_line.dep { position: relative; width: 22px; border-top: 2px solid var(--muted); margin-right: 6px; }
+.legend_line.dep.broken { border-top: 2px dashed var(--danger); }
+.legend_line.dep::after {
+  content: ""; position: absolute; right: -6px; top: -5px;
+  border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 7px solid var(--muted);
+}
+.legend_line.dep.broken::after { border-left-color: var(--danger); }
+/* 太さの凡例（押すと区切りを変える欄が開く） */
+.gantt_legend { position: relative; }
+.legend_load {
+  display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; padding: 1px 6px; font: inherit; font-size: 12px;
+  color: var(--muted); background: var(--panel); border: 1px dashed var(--border); border-radius: 6px; cursor: pointer;
+}
+.legend_load:hover { border-color: var(--accent); color: var(--text); }
+.legend_load_bar { display: inline-block; width: 14px; border-radius: 2px; background: var(--accent); vertical-align: middle; }
+.legend_load_bar.light { height: 4px; }
+.legend_load_bar.medium { height: 7px; }
+.legend_load_bar.heavy { height: 11px; }
+.load_panel {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 300px; padding: 10px 12px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  color: var(--text); display: flex; flex-direction: column; gap: 6px; white-space: normal;
+}
+.load_panel[hidden] { display: none; }
+.load_panel_title { font-weight: 600; font-size: 13px; }
+.load_row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.load_row input { width: 70px; padding: 2px 6px; }
+.load_hint { font-size: 11px; color: var(--muted); }
+.legend_line.behind { border-top-color: var(--danger); }
+.legend_line.ahead { border-top-color: var(--good); }
+#legend_progress { display: inline-flex; align-items: center; gap: 4px; }
+.legend_item { display: inline-flex; align-items: center; gap: 3px; } /* 印と名前を離さない */
+#legend_progress[hidden] { display: none; }
 .legend_bar.doing { background: var(--accent); }
 .legend_bar.done { background: var(--bar_done); }
 .legend_bar.summary {
@@ -435,7 +464,7 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
     linear-gradient(var(--muted), var(--muted)) center / 100% 2px no-repeat;
 }
 .legend_mark { margin-left: 8px; color: var(--accent); }
-.legend_mark.next { color: var(--doing); }
+.legend_mark.next { color: var(--ink); }
 
 .gantt_scroll {
   overflow: auto;
@@ -483,13 +512,13 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
 .gantt_day .dnum { position: absolute; bottom: 4px; left: 0; right: 0; }
 .gantt_day .month { position: absolute; top: 3px; left: 3px; font-weight: 600; color: var(--text); white-space: nowrap; }
 .gantt_day.month_start { border-left-color: var(--border); }
-.gantt_day.weekend .dnum { color: var(--danger); opacity: 0.7; }
-.gantt_day.today .dnum { color: #fff; background: var(--accent); border-radius: 9px; margin: 0 3px; }
+.gantt_day.weekend .dnum { color: var(--muted); opacity: 0.6; }
+.gantt_day.today .dnum { color: var(--panel); background: var(--ink); border-radius: 9px; margin: 0 3px; }
 
 .gantt_bg { position: absolute; top: 40px; bottom: 0; pointer-events: none; z-index: 0; overflow: hidden; }
 .gantt_bg .weekend { position: absolute; top: 0; bottom: 0; background: var(--weekend); }
 .gantt_bg .week_line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); opacity: 0.6; }
-.gantt_bg .today_line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); opacity: 0.7; }
+.gantt_bg .today_line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: 0.75; }
 .gantt_rows { position: relative; z-index: 1; }
 
 .bar {
@@ -560,7 +589,7 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .mark { position: absolute; top: 6px; font-size: 13px; line-height: 18px; text-align: center; color: var(--accent); }
 .mark.overdue { color: var(--danger); }
 .mark.done { color: var(--done_fg); }
-.mark.next { color: var(--doing); font-size: 11px; }
+.mark.next { color: var(--ink); font-size: 11px; }
 .clip_left, .clip_right { position: absolute; top: 7px; font-size: 11px; color: var(--muted); }
 .clip_left { left: 2px; }
 .clip_right { right: 2px; }
@@ -688,7 +717,7 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .group_row td { background: var(--bg); font-weight: 600; font-size: 12px; color: var(--muted); padding: 6px 8px; }
 .group_row .count { font-weight: normal; margin-left: 8px; }
 .status_badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); white-space: nowrap; }
-.status_badge.doing { color: var(--doing); border-color: currentColor; }
+.status_badge.doing { color: var(--accent); border-color: currentColor; }
 .status_badge.done { color: var(--done_fg); border-color: currentColor; }
 .plan_diff { font-size: 11px; }
 .plan_diff.late { color: var(--danger); }
@@ -728,22 +757,31 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 }
 .week_day:hover { border-color: var(--accent); }
 .week_day.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent_soft); }
-.week_day.weekend .wd { color: var(--danger); opacity: 0.8; }
+.week_day.weekend .wd { color: var(--muted); opacity: 0.7; }
 .week_day.today .wd { font-weight: 700; }
 .week_day .wd { font-size: 12px; color: var(--muted); }
 .week_day .hours { font-size: 14px; font-variant-numeric: tabular-nums; }
 .week_day .mark { position: absolute; top: 3px; right: 6px; font-size: 11px; }
-.week_day.ok .mark { color: var(--done_fg); }
+.week_day.ok .mark { color: var(--good); }
 .week_day.partial .mark { color: var(--danger); font-weight: 700; }
 .week_day.none .hours { color: var(--muted); }
 .work_hours { display: flex; align-items: center; gap: 6px; padding: 0 16px; flex-wrap: wrap; }
 .work_hours input { width: 72px; font-size: 15px; text-align: right; }
-.work_badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; color: var(--doing); border: 1px solid currentColor; }
+.work_badge { font-size: 12px; padding: 2px 8px; border-radius: 10px; color: var(--warn); border: 1px solid currentColor; }
 .work_badge.muted { color: var(--muted); border-color: var(--border); }
 .work_badge:empty { display: none; }
 .work_hint { padding: 6px 16px 4px; }
 .empty_hint.warn { color: var(--danger); }
 .work_rows { display: flex; flex-direction: column; padding: 4px 8px; }
+/* 割り振りの積み上げ棒（青の濃淡を順に使う） */
+.work_chart { padding: 4px 24px 8px; }
+.work_chart[hidden] { display: none; }
+.work_bar { display: flex; height: 28px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--panel); }
+.work_seg { min-width: 4px; display: flex; align-items: center; padding: 0 6px; cursor: pointer; overflow: hidden; }
+.work_seg_label { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff; text-shadow: 0 0 2px rgba(0, 0, 0, 0.35); }
+.work_row .title.colored { font-weight: 600; }
+.work_seg:hover { filter: brightness(1.08); }
+.work_seg.selected { box-shadow: inset 0 0 0 2px var(--ink); }
 .work_row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 200px 56px 44px 56px 90px 28px;
@@ -902,7 +940,7 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .jira_form .jira_buttons { padding: 0; }
 .jira_status { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0; font-size: 12px; }
 .jira_badge { padding: 1px 8px; border-radius: 10px; border: 1px solid currentColor; }
-.jira_badge.ok { color: var(--done_fg); }
+.jira_badge.ok { color: var(--good); }
 .jira_badge.ng { color: var(--muted); }
 .jira_toolbar { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; flex-wrap: wrap; }
 .jira_toolbar .small_button { border-color: var(--border); }
@@ -915,14 +953,14 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 a.jira_key:hover { text-decoration: underline; }
 .action_badge { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--border); white-space: nowrap; }
 .action_badge.create { color: var(--accent); border-color: currentColor; }
-.action_badge.update { color: var(--doing); border-color: currentColor; }
+.action_badge.update { color: var(--warn); border-color: currentColor; }
 .action_badge.delete { color: var(--danger); border-color: currentColor; }
 .action_badge.unchanged { color: var(--muted); }
 .jira_line.unchanged td { color: var(--muted); }
-.jira_result .ok { color: var(--done_fg); font-size: 12px; }
+.jira_result .ok { color: var(--good); font-size: 12px; }
 .jira_result .error, .list_table .error { color: var(--danger); font-size: 12px; }
 .jira_unlinked { padding: 8px 16px 0; font-size: 13px; }
-.jira_unlinked summary { cursor: pointer; color: var(--doing); }
+.jira_unlinked summary { cursor: pointer; color: var(--warn); }
 .jira_unlinked ul { margin: 6px 0 0; padding-left: 20px; }
 .jira_section .empty_hint { padding: 8px 16px 0; }
 #jira_links .jira_buttons { padding-left: 16px; }
@@ -1081,7 +1119,7 @@ a.jira_key:hover { text-decoration: underline; }
 .jira_issue_head .status { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; }
 .jira_issue .summary { font-size: 13px; margin: 2px 0; }
 .jira_issue_foot { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.jira_issue_foot .linked_to { font-size: 12px; color: var(--done_fg); }
+.jira_issue_foot .linked_to { font-size: 12px; color: var(--good); }
 @media (max-width: 900px) { .jira_match { grid-template-columns: 1fr; } }
 
 /* ---------- 複数選択 ---------- */
@@ -1099,11 +1137,11 @@ a.jira_key:hover { text-decoration: underline; }
 }
 
 /* ---------- 期限切れ・開始遅れ ---------- */
-.bar.late_start { box-shadow: 0 0 0 2px var(--doing); }
+.bar.late_start { box-shadow: 0 0 0 2px var(--warn); }
 .mark.next.overdue { color: var(--danger); }
 .legend_bar.frame { background: transparent; border-radius: 3px; }
 .legend_bar.frame.overdue { box-shadow: inset 0 0 0 2px var(--danger); }
-.legend_bar.frame.late_start { box-shadow: inset 0 0 0 2px var(--doing); }
+.legend_bar.frame.late_start { box-shadow: inset 0 0 0 2px var(--warn); }
 
 /* ---------- 異常のお知らせ（ヘッダー） ---------- */
 .alerts { position: relative; display: flex; align-items: center; gap: 8px; }
@@ -1118,8 +1156,8 @@ a.jira_key:hover { text-decoration: underline; }
 }
 .conn_alert[hidden] { display: none; }
 .alert_button {
-  border: 1px solid var(--doing);
-  color: var(--doing);
+  border: 1px solid var(--warn);
+  color: var(--warn);
   background: var(--panel);
   border-radius: 12px;
   padding: 2px 10px;
@@ -1129,6 +1167,19 @@ a.jira_key:hover { text-decoration: underline; }
 }
 .alert_button:hover { background: var(--row_hover); }
 .alert_button[hidden] { display: none; }
+/* 今日すること：要確認と同じ形で水色 */
+.today_button {
+  border: 1px solid var(--today);
+  color: var(--today);
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 2px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.today_button:hover { background: var(--row_hover); }
+.today_button[hidden] { display: none; }
 .alert_panel {
   position: absolute;
   left: 0;
@@ -1379,7 +1430,8 @@ body.tag_dragging .tag_chip { cursor: copy; }
 .dep_layer { position: absolute; pointer-events: none; z-index: 1; overflow: hidden; }
 .dep_line { fill: none; stroke: var(--muted); stroke-width: 1.5; pointer-events: stroke; cursor: pointer; opacity: 0.8; }
 .dep_line:hover { stroke-width: 3; opacity: 1; }
-.dep_line.broken { stroke: var(--danger); stroke-width: 2; opacity: 1; }
+/* 順番が逆の矢印は赤の破線（遅れのイナズマ線の赤い実線と形で見分ける） */
+.dep_line.broken { stroke: var(--danger); stroke-width: 2; opacity: 1; stroke-dasharray: 6 3; }
 .dep_line.temp { stroke: var(--accent); stroke-dasharray: 4 3; pointer-events: none; }
 .dep_head { fill: var(--muted); pointer-events: all; cursor: pointer; }
 .dep_head.broken { fill: var(--danger); }
@@ -1449,7 +1501,7 @@ body.dep_linking, body.dep_linking * { cursor: crosshair !important; }
 .review_row .name .crumb { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review_row .num { font-size: 13px; text-align: right; white-space: nowrap; }
 .ratio { font-size: 13px; text-align: right; font-weight: 600; }
-.ratio.ok { color: #2e8b57; }
+.ratio.ok { color: var(--good); }
 .ratio.over { color: var(--danger); }
 .ratio.under { color: var(--accent); }
 .review_row .review_mark { text-align: center; color: var(--muted); }
@@ -1506,7 +1558,7 @@ body.dep_linking, body.dep_linking * { cursor: crosshair !important; }
 .status_mark { display: inline-flex; width: 18px; justify-content: center; font-size: 12px; color: var(--muted); flex: none; cursor: default; }
 .status_mark.doing { color: var(--accent); }
 /* 見積もりがない札 */
-.estimate_badge { font-size: 11px; color: #b26a00; border: 1px solid #e0b060; border-radius: 8px; padding: 0 6px; margin-left: 4px; white-space: nowrap; }
+.estimate_badge { font-size: 11px; color: var(--warn); border: 1px solid currentColor; border-radius: 8px; padding: 0 6px; margin-left: 4px; white-space: nowrap; }
 .legend_bar.other { background: repeating-linear-gradient(135deg, var(--panel) 0 3px, var(--bar_todo) 3px 5px); box-shadow: inset 0 0 0 1px var(--muted); }
 
 /* 選んでいるつながり */
@@ -1532,3 +1584,37 @@ body.dep_linking, body.dep_linking * { cursor: crosshair !important; }
 #jira_fields .jira_buttons { padding: 0 16px 8px; display: flex; gap: 8px; }
 .jira_problems { margin: 0 16px 8px; padding-left: 20px; font-size: 12px; color: var(--muted); }
 .empty_hint.flat { padding: 0; margin: 0; }
+
+/* 進捗：詳細パネルのバー（クリック・ドラッグで 10% 刻み）と、線表のバーの塗り・イナズマ線 */
+.progress_row { display: flex; align-items: center; gap: 4px; }
+.progress_bar {
+  --pct: 0%;
+  position: relative; flex: 1; height: 22px; border: 1px solid var(--border); border-radius: 4px; cursor: pointer;
+  background: linear-gradient(to right, var(--accent) var(--pct), var(--panel) var(--pct));
+  user-select: none; touch-action: none;
+}
+.progress_bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.progress_bar.fixed { cursor: default; background: linear-gradient(to right, var(--bar_todo) var(--pct), var(--panel) var(--pct)); }
+.progress_bar .progress_text {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600;
+  color: var(--text); text-shadow: 0 0 3px var(--panel), 0 0 3px var(--panel);
+}
+.progress_bar.unset .progress_text { color: var(--muted); font-weight: normal; }
+.bar .bar_progress { position: absolute; left: 0; top: 0; bottom: 0; max-width: 100%; background: rgba(0, 0, 0, 0.32); border-radius: inherit; pointer-events: none; }
+/* 進捗のつまみ：バーの下に出る ▲。行にカーソルを合わせたときだけ出す */
+.progress_knob {
+  display: none; position: absolute; top: 100%; width: 16px; height: 8px; margin-left: -8px;
+  cursor: ew-resize; z-index: 3; touch-action: none;
+}
+.progress_knob::after {
+  content: ""; position: absolute; left: 3px; top: 0;
+  border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid var(--accent);
+}
+.progress_knob:hover::after, body.progress_dragging .progress_knob::after { border-bottom-color: var(--text); }
+.gantt_row:hover .progress_knob, body.progress_dragging .progress_knob { display: block; }
+body.dep_linking .progress_knob { display: none; }
+.progress_layer { position: absolute; pointer-events: none; z-index: 1; overflow: visible; }
+.progress_line { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; opacity: 0.85; }
+.progress_halo { fill: none; stroke: var(--panel); stroke-width: 5; stroke-linejoin: round; stroke-linecap: round; }
+.progress_line.behind { stroke: var(--danger); stroke-width: 2.5; opacity: 1; }
+.progress_line.ahead { stroke: var(--good); stroke-width: 2.5; opacity: 1; }

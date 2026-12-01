@@ -23,6 +23,8 @@
       <button type="button" class="outdated_alert" id="outdated_alert" hidden title="クリックで再読み込み">↻ 新しい版があります。再読み込みしてください</button>
       <button type="button" class="alert_button" id="alert_button" hidden></button>
       <div class="alert_panel" id="alert_panel" hidden></div>
+      <button type="button" class="today_button" id="today_button" hidden></button>
+      <div class="alert_panel" id="today_panel" hidden></div>
     </div>
     <div class="db_switch">
       <button type="button" class="db_button" id="db_button" title="開いているデータベース（クリックで切り替え）"></button>
@@ -39,6 +41,9 @@
       <!-- 線表 -->
       <div class="view" id="view_gantt" hidden>
         <section class="list_section gantt_section">
+          <!-- 左に操作（2 段）、右上に凡例（2 段まで折り返す）。凡例で左の段を崩さない -->
+          <div class="gantt_head">
+          <div class="gantt_head_left">
           <div class="gantt_toolbar">
             <button type="button" class="small_button" id="gantt_prev">◀ 前の週</button>
             <button type="button" class="small_button" id="gantt_today">今日</button>
@@ -62,17 +67,6 @@
               </div>
             </span>
             <span class="gantt_range" id="gantt_range"></span>
-            <span class="gantt_legend">
-              <span class="legend_bar todo"></span>未着手
-              <span class="legend_bar doing"></span>作業中
-              <span class="legend_bar done"></span>完了
-              <span class="legend_bar other"></span>他の人
-              <span class="legend_bar summary"></span>子の範囲
-              <span class="legend_mark">◆</span>終了日のみ
-              <span class="legend_mark next">▶</span>次の予定
-              <span class="legend_bar frame overdue"></span>期限切れ
-              <span class="legend_bar frame late_start"></span>開始遅れ
-            </span>
           </div>
           <div class="gantt_filter">
             <input id="gfilter_text" class="filter_text" type="search" placeholder="絞り込み（キーワード）" autocomplete="off">
@@ -80,6 +74,31 @@
             <label class="toggle"><input id="gfilter_hide_done" type="checkbox"> 完了を隠す</label>
             <label class="toggle" title="他の人の作業を隠す"><input id="gfilter_mine_only" type="checkbox"> 自分の分だけ</label>
             <button id="gfilter_clear" class="small_button" type="button" hidden>解除</button>
+          </div>
+          </div>
+          <span class="gantt_legend">
+              <span class="legend_item"><span class="legend_bar todo"></span>未着手</span>
+              <span class="legend_item"><span class="legend_bar doing"></span>作業中</span>
+              <span class="legend_item"><span class="legend_bar done"></span>完了</span>
+              <span class="legend_item"><span class="legend_bar other"></span>他の人</span>
+              <span class="legend_item"><span class="legend_bar summary"></span>子の範囲</span>
+              <span class="legend_item"><span class="legend_mark">◆</span>終了日のみ</span>
+              <span class="legend_item"><span class="legend_mark next">▶</span>次の予定</span>
+              <span class="legend_item"><span class="legend_bar frame overdue"></span>期限切れ</span>
+              <span class="legend_item"><span class="legend_bar frame late_start"></span>開始遅れ</span>
+              <span class="legend_item"><span class="legend_line dep"></span>依存関係</span>
+              <span class="legend_item"><span class="legend_line dep broken"></span>順番が逆</span>
+              <button type="button" class="legend_load" id="legend_load" title="バーの太さの区切り（見積もりの大きさ）。クリックで変える"></button>
+              <div class="load_panel" id="load_panel" hidden>
+                <div class="load_panel_title">バーの太さの区切り（見積もりの大きさ）</div>
+                <label class="load_row"><span class="legend_load_bar light"></span>細い：<input id="load_light" type="text" size="6"> 以下</label>
+                <label class="load_row"><span class="legend_load_bar medium"></span>普通：<input id="load_medium" type="text" size="6"> 以下</label>
+                <div class="load_row"><span class="legend_load_bar heavy"></span>太い：それより大きい</div>
+                <div class="load_row"><button type="button" class="small_button primary" id="load_save">保存</button></div>
+                <div class="load_hint">4h・1.5d・30m のように入れる（d は今の 1D で時間に直す）。人によって重い・軽いは違うので、自分の感覚に合わせる</div>
+              </div>
+              <span id="legend_progress" hidden><span class="legend_item"><span class="legend_line behind"></span>遅れ</span><span class="legend_item"><span class="legend_line ahead"></span>進み</span></span>
+            </span>
           </div>
           <div class="gantt_scroll" id="gantt"></div>
           <div class="gantt_trash" id="gantt_trash" hidden>🗑️ ここに入れると日程を消す</div>
@@ -100,12 +119,12 @@
             <div class="filter_row">
               <span class="filter_label">キーワード</span>
               <input id="lf_text" class="filter_text wide" type="search" placeholder="名前・メモ・次の予定・タグ・親の名前（空白区切りですべて含む）" autocomplete="off">
-            </div>
+        </div>
             <div class="filter_row">
               <span class="filter_label">状態</span>
               <div class="chip_group" id="lf_status"></div>
               <label class="toggle"><input id="lf_doing_always" type="checkbox"> 作業中は日付に関係なく含める</label>
-            </div>
+        </div>
             <div class="filter_row">
               <span class="filter_label">日付</span>
               <select id="lf_date_field">
@@ -121,7 +140,7 @@
               <span id="lf_custom" class="custom_range" hidden>
                 <input id="lf_from" type="date"> 〜 <input id="lf_to" type="date">
               </span>
-            </div>
+        </div>
             <div class="filter_row">
               <span class="filter_label">タグ</span>
               <div class="chip_group" id="lf_tags"></div>
@@ -130,7 +149,7 @@
                 <option value="all">すべて含む</option>
                 <option value="none">含まない</option>
               </select>
-            </div>
+        </div>
             <div class="filter_row">
               <span class="filter_label">場所</span>
               <select id="lf_section">
@@ -139,7 +158,7 @@
                 <option value="inbox">未分類</option>
               </select>
               <select id="lf_parent"></select>
-            </div>
+        </div>
             <div class="filter_row">
               <span class="filter_label">表示</span>
               <select id="lf_group">
@@ -153,7 +172,7 @@
               <span class="spacer"></span>
               <button type="button" class="small_button" id="lf_save">⭐ 条件を保存</button>
               <button type="button" class="small_button" id="lf_reset">条件をリセット</button>
-            </div>
+        </div>
           </div>
         </section>
         <section class="list_section">
@@ -202,6 +221,8 @@
             <span class="work_badge muted" id="work_state"></span>
           </div>
           <p class="empty_hint work_hint">その日の勤務時間（残業込み）を、タスクごとの割合で 0.5 時間刻みに振り分けます。スライダーを動かすと自動で保存します。</p>
+          <!-- その日の勤務時間のうち、どのタスクにどれだけ割り振ったか（100% の積み上げ棒） -->
+          <div class="work_chart" id="work_chart"></div>
           <div class="work_rows" id="work_rows"></div>
           <div class="work_add">
             <input id="work_add_input" class="filter_text wide" list="work_task_options" placeholder="タスクを追加（名前で検索して Enter）" autocomplete="off">
@@ -231,7 +252,7 @@
               <button type="button" class="small_button primary" id="jira_save">保存</button>
               <button type="button" class="small_button" id="jira_test">接続テスト</button>
               <button type="button" class="small_button" id="jira_token_delete">PAT を削除</button>
-            </div>
+        </div>
             <p class="jira_status" id="jira_status"></p>
           </div>
         </section>
@@ -248,11 +269,11 @@
             <div class="jira_col">
               <h3>このアプリのタスク</h3>
               <div id="jira_tasks" class="jira_list"></div>
-            </div>
+        </div>
             <div class="jira_col">
               <h3>Jira の課題 <button type="button" class="small_button" id="jira_import_all" hidden>未紐付けをすべて取り込む</button></h3>
               <div id="jira_issues" class="jira_list"></div>
-            </div>
+        </div>
           </div>
         </section>
 
@@ -324,6 +345,13 @@
       <!-- 見積もりは上に出す（見積もる癖をつけるため） -->
       <div class="effort_box">
         <div class="field"><span class="field_label">見積もり</span><input id="detail_estimate" type="text" placeholder="例：1d、4h、1.5d、30m"></div>
+      </div>
+      <!-- 進捗：何 % 終わったか（他の人の作業でも入れられる） -->
+      <div class="field progress_field"><span class="field_label">進捗</span>
+        <div class="progress_row">
+          <div id="detail_progress" class="progress_bar" role="slider" aria-label="進捗" aria-valuemin="0" aria-valuemax="100"><span class="progress_text"></span></div>
+          <button type="button" id="detail_progress_clear" class="icon_button" title="進捗を消す（未入力に戻す）">×</button>
+        </div>
       </div>
       <!-- 開始予定日・終了予定日：詳細タブではここに出す。線表ではバーで決めるので「その他」に移す -->
       <div id="detail_dates_main">

@@ -127,6 +127,7 @@ fn task_fields() -> serde_json::Map<String, Value> {
         "next_action_date": date_prop("次にやる日"),
         "tags": { "type": "array", "items": { "type": "string" }, "description": "タグ（指定した一覧で置き換える）" },
         "estimate_hours": { "type": ["number", "null"], "description": "見積もり（時間）" },
+        "progress": { "type": ["integer", "null"], "minimum": 0, "maximum": 100, "description": "進捗（何 % 終わったか。0〜100。工数の消化率とは別）" },
     });
     match v {
         Value::Object(m) => m,
@@ -734,6 +735,7 @@ impl<'a> TaskIndex<'a> {
             "next_action_date": t.next_action_date,
             "estimate_hours": t.estimate_min.map(hours),
             "actual_hours": hours(t.actual_min),
+            "progress": t.progress,
             "children": self.children.get(&t.id).copied().unwrap_or(0),
             "completed_at": t.completed_at,
         });

@@ -18,12 +18,18 @@ pub struct Settings {
     pub minutes_per_day: i64,
     /// 新しい日の勤務時間の初期値（分）
     pub default_work_min: i64,
+    /// 線表のバーの太さの区切り：これ以下の見積もりは「細い」（分）
+    pub load_light_max_min: i64,
+    /// これ以下は「普通」、より大きいと「太い」（分）
+    pub load_medium_max_min: i64,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct SettingsPatch {
     pub minutes_per_day: Option<i64>,
     pub default_work_min: Option<i64>,
+    pub load_light_max_min: Option<i64>,
+    pub load_medium_max_min: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -64,6 +70,8 @@ pub struct Suggestion {
     /// 記録がなくても候補に出る（その日に完了・線表でその日にバーが重なる）。
     /// 画面で振り分けから外しても戻ってくるので、外すボタンを出さない
     pub always_suggested: bool,
+    /// 線表でその日にバーが重なる（記録済みになっても変わらない。画面のまとまり分けに使う）
+    pub on_gantt: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -113,6 +121,8 @@ pub fn get_settings(conn: &Connection) -> ServiceResult<Settings> {
     Ok(Settings {
         minutes_per_day: setting_i64(conn, SettingKey::MinutesPerDay, 480)?,
         default_work_min: setting_i64(conn, SettingKey::DefaultWorkMin, 480)?,
+        load_light_max_min: setting_i64(conn, SettingKey::LoadLightMaxMin, 120)?,
+        load_medium_max_min: setting_i64(conn, SettingKey::LoadMediumMaxMin, 480)?,
     })
 }
 
@@ -133,6 +143,19 @@ pub fn update_settings(conn: &Connection, patch: SettingsPatch) -> ServiceResult
             ));
         }
         super::set_setting(&tx, SettingKey::DefaultWorkMin, &m.to_string())?;
+    }
+    if patch.load_light_max_min.is_some() || patch.load_medium_max_min.is_some() {
+        let current = get_settings(&tx)?;
+        let light = patch.load_light_max_min.unwrap_or(current.load_light_max_min);
+        let medium = patch.load_medium_max_min.unwrap_or(current.load_medium_max_min);
+        // 上限は 100 日分（8 時間 × 100）。細い < 普通 でなければならない
+        if !(1..=800 * 60).contains(&light) || !(1..=800 * 60).contains(&medium) || light >= medium {
+            return Err(ServiceError::Invalid(
+                "太さの区切りは「細い」の上限 < 「普通」の上限にしてください（800 時間まで）".into(),
+            ));
+        }
+        super::set_setting(&tx, SettingKey::LoadLightMaxMin, &light.to_string())?;
+        super::set_setting(&tx, SettingKey::LoadMediumMaxMin, &medium.to_string())?;
     }
     tx.commit()?;
     get_settings(conn)
@@ -210,7 +233,7 @@ pub fn get_day(conn: &Connection, date: &str) -> ServiceResult<WorkDay> {
              COALESCE(planned_end, CASE WHEN status = ?6 THEN substr(completed_at, 1, 10) END) AS e \
            FROM task \
          ) \
-         SELECT task_id, CASE MIN(p) WHEN 1 THEN ?3 WHEN 2 THEN ?4 ELSE ?5 END, MAX(p) > 1 FROM ( \
+         SELECT task_id, CASE MIN(p) WHEN 1 THEN ?3 WHEN 2 THEN ?4 ELSE ?5 END, MAX(p) > 1, MAX(p = 3) FROM ( \
            SELECT task_id, ?3 AS reason, 1 AS p FROM time_entry WHERE work_date = ?1 \
            UNION ALL SELECT id, ?4, 2 FROM task WHERE substr(completed_at, 1, 10) = ?1 AND kind = ?7 \
            UNION ALL SELECT id, ?5, 3 FROM span WHERE kind = ?7 AND ( \
@@ -235,6 +258,7 @@ pub fn get_day(conn: &Connection, date: &str) -> ServiceResult<WorkDay> {
                     task_id: r.get(0)?,
                     reason: r.get(1)?,
                     always_suggested: r.get(2)?,
+                    on_gantt: r.get(3)?,
                 })
             },
         )?
@@ -503,6 +527,9 @@ mod tests {
             .map(|s| (s.task_id, s.reason.as_str(), s.always_suggested))
             .collect();
         assert_eq!(s, [(planned, "recorded", true), (other, "recorded", false)]);
+        // 記録済みになっても、線表でその日に重なるかどうかはわかる（画面で行が別のまとまりへ飛ばないように）
+        let on: Vec<_> = day.suggestions.iter().map(|s| s.on_gantt).collect();
+        assert_eq!(on, [true, false]);
     }
 
     #[test]
@@ -577,6 +604,7 @@ mod tests {
             SettingsPatch {
                 minutes_per_day: Some(450),
                 default_work_min: Some(450),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -591,5 +619,17 @@ mod tests {
             )
             .is_err()
         );
+        // 太さの区切り
+        let s = get_settings(&conn).unwrap();
+        assert_eq!((s.load_light_max_min, s.load_medium_max_min), (120, 480));
+        let patch = |l: Option<i64>, m: Option<i64>| SettingsPatch {
+            load_light_max_min: l,
+            load_medium_max_min: m,
+            ..Default::default()
+        };
+        let s = update_settings(&conn, patch(Some(240), Some(960))).unwrap();
+        assert_eq!((s.load_light_max_min, s.load_medium_max_min), (240, 960));
+        assert!(update_settings(&conn, patch(Some(960), None)).is_err());
+        assert!(update_settings(&conn, patch(None, Some(0))).is_err());
     }
 }

@@ -163,6 +163,7 @@ function draw_work() {
     }
     box.replaceChildren(...parts);
   }
+  draw_work_chart(minutes);
   if (worked > 0 && total === 0 && work.rows.length) {
     box.append(el("p", { class: "empty_hint warn" }, "割合がすべて 0 です。スライダーで振り分けてください。"));
   }
@@ -183,11 +184,55 @@ function draw_work() {
   if (document.activeElement !== sw) sw.value = String((state.settings?.default_work_min ?? 480) / 60);
 }
 
+const WORK_GROUP_ORDER = ["completed", "planned", "other"];
+/// 積み上げ棒と行の名前の色。振り分けた順（棒の並び）に 1 個目から使う。隣どうしが似ないように並べてある。
+/// 1 日に 16 件より多く振り分けることは想定しない（超えたら先頭から使い回す）
+const WORK_COLORS = [
+  "#3b6fd4", "#e07b00", "#2e9e4f", "#d63c3c", "#8e5cc7", "#0f9aa6", "#c2508f", "#8a6d3b",
+  "#5b7083", "#a68c00", "#1f4fa8", "#c46a2d", "#4f9a3a", "#e0567a", "#5c6bc0", "#2b8a8a",
+];
+
+/// 割り振りの積み上げ棒：勤務時間のうち、どのタスクに何 % か。並びは下の行と同じ（まとまりの順）。
+/// 色は WORK_COLORS を順に使い、下の行の名前も同じ色にする（どの区切りがどの行か対応がわかるように）。押すとそのタスクを右に出す
+function draw_work_chart(minutes) {
+  const box = $("work_chart");
+  const worked = work.worked;
+  const items = work.rows.map((r, i) => ({ r, m: minutes[i] }))
+    .filter((x) => x.m > 0)
+    .sort((a, b) => WORK_GROUP_ORDER.indexOf(work_group(a.r)) - WORK_GROUP_ORDER.indexOf(work_group(b.r)));
+  // 振り分けた行（時間が付いた行）の名前に色を付け、付いていない行は元の色に戻す
+  const color = new Map(items.map((x, n) => [x.r.task_id, WORK_COLORS[n % WORK_COLORS.length]]));
+  document.querySelectorAll("#work_rows .work_row").forEach((rowEl) => {
+    const c = worked > 0 ? color.get(Number(rowEl.dataset.task_id)) : undefined;
+    const title = rowEl.querySelector(".title");
+    title.style.color = c ?? "";
+    title.classList.toggle("colored", Boolean(c));
+  });
+  if (!(worked > 0) || !items.length) {
+    box.replaceChildren();
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const segs = items.map((x) => {
+    const t = state.byId.get(x.r.task_id);
+    const pct = Math.round((x.m / worked) * 100);
+    return el("div", {
+      class: "work_seg" + (is_selected(t.id) ? " selected" : ""),
+      style: `flex: ${x.m} 1 0; background: ${color.get(t.id)}`,
+      title: `${t.title}\n${fmt_hours(x.m)}（${pct}%）\nクリックで右に詳細`,
+      onclick: () => select(t.id),
+    }, el("span", { class: "work_seg_label" }, `${t.title} ${pct}%`));
+  });
+  box.replaceChildren(el("div", { class: "work_bar" }, ...segs));
+}
+
 /// 行のまとまり：この日に完了 → 必ず振り分ける／線表でこの日に重なる → 取り組んだかもしれない／それ以外
 function work_group(r) {
   const t = state.byId.get(r.task_id);
   if (t?.status === "done" && t.completed_at?.slice(0, 10) === work.date) return "completed";
-  if (r.reason === "planned" || work.day?.suggestions?.some((s) => s.task_id === r.task_id && s.reason === "planned")) return "planned";
+  // 記録すると候補の理由は「記録済み」になるので、線表で重なるかは on_gantt で見る（割合を付けた行が下のまとまりへ飛ばないように）
+  if (r.reason === "planned" || work.day?.suggestions?.some((s) => s.task_id === r.task_id && s.on_gantt)) return "planned";
   return "other";
 }
 
@@ -197,7 +242,8 @@ function task_option_label(t) {
 
 function work_row(r, minutes, total) {
   const t = state.byId.get(r.task_id);
-  const pct = total > 0 ? Math.round((r.weight / total) * 100) : 0;
+  // % は振り分けた時間（0.5 時間刻み）が勤務時間に占める割合。上の積み上げ棒と同じ数字にする
+  const pct = work.worked > 0 ? Math.round((minutes / work.worked) * 100) : 0;
   const slider = el("input", { type: "range", min: "0", max: "10", step: "1", class: "work_slider" });
   slider.value = String(Math.min(10, r.weight));
   const num = el("input", { type: "number", min: "0", step: "1", class: "work_weight", title: "割合（スライダーより大きい値も入れられる）" });
@@ -251,13 +297,14 @@ function preview_work() {
     const r = work.rows[i];
     if (!r) return;
     rowEl.classList.toggle("zero", !(r.weight > 0));
-    rowEl.querySelector(".work_pct").textContent = total > 0 ? `${Math.round((r.weight / total) * 100)}%` : "";
+    rowEl.querySelector(".work_pct").textContent = total > 0 && work.worked > 0 ? `${Math.round((minutes[i] / work.worked) * 100)}%` : "";
     const m = rowEl.querySelector(".work_min");
     m.textContent = fmt_hours(minutes[i]);
     m.classList.toggle("zero", !(minutes[i] > 0));
     const num = rowEl.querySelector(".work_weight");
     if (document.activeElement !== num) num.value = String(r.weight);
   });
+  draw_work_chart(minutes);
 }
 
 function draw_week() {

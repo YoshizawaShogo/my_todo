@@ -11,6 +11,7 @@ const alerts = {
   unrecorded: [], // 勤務時間を記録していない日（今週の、今日より前の平日）
   unrecordedKey: null,
   open: false,
+  todayOpen: false,
 };
 
 // ---------- 通信切れ ----------
@@ -102,9 +103,11 @@ function render_alerts() {
   ].filter(Boolean).join("\n");
   if (total === 0) toggle_alert_panel(false);
   if (alerts.open) draw_alert_panel(g);
+  render_today();
 }
 
 function toggle_alert_panel(open = !alerts.open) {
+  if (open) toggle_today_panel(false);
   alerts.open = open;
   $("alert_panel").hidden = !open;
   if (open) draw_alert_panel(collect_alerts());
@@ -161,7 +164,81 @@ function draw_alert_panel(g) {
   $("alert_panel").replaceChildren(...parts);
 }
 
+// ---------- 今日すること ----------
+/// 今日することの一覧（自分の未完了のタスク）。1 つのタスクは最初に当てはまった欄にだけ出す。
+/// 過ぎてしまったもの（期限切れなど）は「要確認」に出すので、ここには出さない
+function collect_today() {
+  const today = today_text();
+  const groups = { end: [], next: [], start: [], during: [] };
+  for (const t of state.tasks) {
+    if (t.kind === "external" || t.status === "done") continue;
+    if (t.planned_end === today) groups.end.push(t);
+    else if (t.next_action_date === today) groups.next.push(t);
+    else if (t.planned_start === today) groups.start.push(t);
+    else if (t.planned_start && t.planned_end && t.planned_start < today && today < t.planned_end && !children_of(t.id).length) groups.during.push(t);
+  }
+  return groups;
+}
+
+function render_today() {
+  const g = collect_today();
+  const total = g.end.length + g.next.length + g.start.length + g.during.length;
+  const btn = $("today_button");
+  btn.hidden = total === 0;
+  btn.textContent = `📅 今日すること ${total}`;
+  btn.title = [
+    g.end.length && `今日まで ${g.end.length}`,
+    g.next.length && `今日の次の予定 ${g.next.length}`,
+    g.start.length && `今日から ${g.start.length}`,
+    g.during.length && `期間中 ${g.during.length}`,
+  ].filter(Boolean).join("\n");
+  if (total === 0) toggle_today_panel(false);
+  if (alerts.todayOpen) draw_today_panel(g);
+}
+
+function toggle_today_panel(open = !alerts.todayOpen) {
+  if (open) toggle_alert_panel(false);
+  alerts.todayOpen = open;
+  const panel = $("today_panel");
+  panel.hidden = !open;
+  // 一覧は「今日すること」のボタンの下に出す
+  if (open) panel.style.left = `${$("today_button").offsetLeft}px`;
+  if (open) draw_today_panel(collect_today());
+}
+
+function draw_today_panel(g) {
+  const section = (title, hint, items) => items.length
+    ? el("div", { class: "alert_group" },
+      el("div", { class: "alert_title" }, `${title}（${items.length}）`, el("span", { class: "alert_hint" }, hint)),
+      el("ul", {}, ...items))
+    : null;
+  const progress = (t) => {
+    const p = task_progress(t);
+    return p.pct > 0 || t.progress != null ? ` ${p.pct}%` : "";
+  };
+  const item = (t, note) => el("li", {},
+    el("button", {
+      type: "button",
+      onclick: () => {
+        toggle_today_panel(false);
+        select(t.id);
+      },
+    }, el("span", { class: "name" }, t.title), el("span", { class: "note" }, note + progress(t))));
+  $("today_panel").replaceChildren(...[
+    section("今日まで", "終了予定日が今日", g.end.map((t) => item(t, t.planned_start ? `${short_date(t.planned_start)}〜` : ""))),
+    section("今日の次の予定", "", g.next.map((t) => item(t, `▶ ${t.next_action || ""}`))),
+    section("今日から", "開始予定日が今日", g.start.map((t) => item(t, t.planned_end ? `〜${short_date(t.planned_end)}` : ""))),
+    section("期間中", "予定の期間が今日にかかっている（子を持つタスクは除く）", g.during.map((t) => item(t, `〜${short_date(t.planned_end)}`))),
+  ].filter(Boolean));
+}
+
 function setup_alerts() {
+  $("today_button").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    toggle_today_panel();
+  });
+  $("today_panel").addEventListener("click", (ev) => ev.stopPropagation());
+  document.addEventListener("click", () => { if (alerts.todayOpen) toggle_today_panel(false); });
   $("alert_button").addEventListener("click", (ev) => {
     ev.stopPropagation();
     toggle_alert_panel();

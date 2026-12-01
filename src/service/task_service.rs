@@ -33,6 +33,7 @@ fn row_to_task(row: &Row) -> rusqlite::Result<Task> {
         tags: Vec::new(),
         actual_min: 0,
         jira_key: None,
+        progress: None,
         links: Vec::new(),
         depends_on: Vec::new(),
     })
@@ -243,6 +244,13 @@ pub fn get_task(conn: &Connection, id: i64) -> ServiceResult<Task> {
             |r| r.get(0),
         )
         .optional()?;
+    task.progress = conn
+        .query_row(
+            "SELECT percent FROM task_progress WHERE task_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
     task.links = links_of(conn, id)?;
     task.depends_on = {
         let mut stmt =
@@ -366,6 +374,12 @@ pub fn list_tasks(conn: &Connection) -> ServiceResult<Vec<Task>> {
         let (id, key) = row?;
         links.insert(id, key);
     }
+    let mut progress: std::collections::HashMap<i64, i64> = Default::default();
+    let mut pr_stmt = conn.prepare("SELECT task_id, percent FROM task_progress")?;
+    for row in pr_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (id, p) = row?;
+        progress.insert(id, p);
+    }
     let mut task_links: std::collections::HashMap<i64, Vec<TaskLink>> = Default::default();
     let mut tl_stmt = conn.prepare(&format!("{LINK_SQL} ORDER BY task_id, sort_order, id"))?;
     for row in tl_stmt.query_map([], row_to_link)? {
@@ -384,6 +398,7 @@ pub fn list_tasks(conn: &Connection) -> ServiceResult<Vec<Task>> {
         t.links = task_links.remove(&t.id).unwrap_or_default();
         t.tags = tags.remove(&t.id).unwrap_or_default();
         t.jira_key = links.remove(&t.id);
+        t.progress = progress.get(&t.id).copied();
         t.actual_min = actual.get(&t.id).copied().unwrap_or(0);
     }
     Ok(tasks)
@@ -470,7 +485,23 @@ pub fn update_task(conn: &Connection, id: i64, patch: TaskPatch) -> ServiceResul
         Some(d) => normalize_date(d)?,
         None => current.next_action_date.clone(),
     };
-    let status = patch.status.unwrap_or(current.status);
+    let mut progress = match patch.progress {
+        Some(Some(p)) if !(0..=100).contains(&p) => {
+            return Err(ServiceError::Invalid(
+                "進捗は 0〜100 % で入れてください".into(),
+            ));
+        }
+        Some(p) => p,
+        None => current.progress,
+    };
+    let mut status = patch.status.unwrap_or(current.status);
+    // 進捗と状態をそろえる：未着手のまま進捗を入れたら作業中にし、未着手にしたら進捗を消す（未着手は 0%）
+    if patch.status.is_none() && status == TaskStatus::Todo && progress.unwrap_or(0) > 0 {
+        status = TaskStatus::Doing;
+    }
+    if status == TaskStatus::Todo {
+        progress = None;
+    }
     let kind = patch.kind.unwrap_or(current.kind);
     // 完了日時：状態が変わらなければそのまま、完了にしたら今、完了以外にしたら消す
     let completed_at = if status == current.status {
@@ -509,12 +540,13 @@ pub fn update_task(conn: &Connection, id: i64, patch: TaskPatch) -> ServiceResul
             || planned_start != current.planned_start
             || planned_end != current.planned_end
             || estimate_min != current.estimate_min
+            || progress != current.progress
             || kind != current.kind
             || next_action != current.next_action
             || next_action_date != current.next_action_date)
     {
         return Err(ServiceError::Invalid(
-            "完了したタスクの名前・日程・見積もり・担当・次の予定は変えられません。変えるときは未完了に戻してください".into(),
+            "完了したタスクの名前・日程・見積もり・進捗・担当・次の予定は変えられません。変えるときは未完了に戻してください".into(),
         ));
     }
     let tx = Tx::begin(conn)?;
@@ -583,6 +615,16 @@ pub fn update_task(conn: &Connection, id: i64, patch: TaskPatch) -> ServiceResul
             Some(current.status.as_str()),
             Some(status.as_str()),
         )?;
+    }
+    if progress != current.progress {
+        match progress {
+            Some(p) => tx.execute(
+                "INSERT INTO task_progress (task_id, percent) VALUES (?1, ?2) \
+                 ON CONFLICT(task_id) DO UPDATE SET percent = excluded.percent",
+                params![id, p],
+            )?,
+            None => tx.execute("DELETE FROM task_progress WHERE task_id = ?1", [id])?,
+        };
     }
     if jira_key != current.jira_key {
         match &jira_key {
@@ -1142,6 +1184,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.planned_end.as_deref(), Some("2026-12-03"));
+    }
+
+    #[test]
+    fn progress_is_saved_validated_and_undoable() {
+        let conn = db::open_in_memory().unwrap();
+        let a = add(&conn, "A", None);
+        let p = |json: &str| serde_json::from_str::<TaskPatch>(json).unwrap();
+        assert_eq!(a.progress, None);
+        let t = crate::service::undo_service::record(&conn, "進捗", |c| {
+            update_task(c, a.id, p(r#"{"progress":40}"#))
+        })
+        .unwrap();
+        assert_eq!(t.progress, Some(40));
+        assert_eq!(list_tasks(&conn).unwrap()[0].progress, Some(40));
+        assert!(update_task(&conn, a.id, p(r#"{"progress":101}"#)).is_err());
+        assert!(update_task(&conn, a.id, p(r#"{"progress":-1}"#)).is_err());
+        crate::service::undo_service::undo(&conn).unwrap();
+        assert_eq!(get_task(&conn, a.id).unwrap().progress, None);
+        update_task(&conn, a.id, p(r#"{"progress":70}"#)).unwrap();
+        assert_eq!(
+            update_task(&conn, a.id, p(r#"{"progress":null}"#)).unwrap().progress,
+            None
+        );
+        // 未着手で進捗を入れると作業中になり、未着手に戻すと進捗は消える
+        let b = add(&conn, "B", None);
+        let t = update_task(&conn, b.id, p(r#"{"progress":30}"#)).unwrap();
+        assert_eq!((t.status, t.progress), (TaskStatus::Doing, Some(30)));
+        let t = update_task(&conn, b.id, p(r#"{"status":"todo"}"#)).unwrap();
+        assert_eq!((t.status, t.progress), (TaskStatus::Todo, None));
+        let t = update_task(&conn, b.id, p(r#"{"progress":0}"#)).unwrap();
+        assert_eq!((t.status, t.progress), (TaskStatus::Todo, None));
+        // 完了したら変えられない
+        update_task(&conn, a.id, p(r#"{"progress":70,"status":"done"}"#)).unwrap();
+        assert!(update_task(&conn, a.id, p(r#"{"progress":80}"#)).is_err());
     }
 
     #[test]

@@ -83,6 +83,8 @@ pub struct Task {
     pub actual_min: i64,
     /// 紐付けた Jira の課題キー（例：ABC-123）
     pub jira_key: Option<String>,
+    /// 進捗（0〜100 %。自分で入れた値。入れていなければ None）
+    pub progress: Option<i64>,
     /// 先に終わらせるタスク（依存関係）の id
     pub depends_on: Vec<i64>,
     /// 関連資料（URL）
@@ -127,6 +129,9 @@ pub struct TaskPatch {
     /// 見積もり（分）
     #[serde(default, deserialize_with = "double_option")]
     pub estimate_min: Option<Option<i64>>,
+    /// 進捗（0〜100 %。null で消す）
+    #[serde(default, deserialize_with = "double_option")]
+    pub progress: Option<Option<i64>>,
     /// Jira の課題キー（空文字か null で紐付けを外す）
     #[serde(default, deserialize_with = "double_option")]
     pub jira_key: Option<Option<String>>,

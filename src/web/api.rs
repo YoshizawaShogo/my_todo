@@ -138,6 +138,8 @@ fn describe_patch(p: &TaskPatch) -> &'static str {
         "Jira 課題の紐付け"
     } else if p.estimate_min.is_some() {
         "見積もりの変更"
+    } else if p.progress.is_some() {
+        "進捗の変更"
     } else if p.note.is_some() {
         "メモの変更"
     } else if p.kind.is_some() {

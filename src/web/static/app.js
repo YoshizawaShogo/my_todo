@@ -728,6 +728,79 @@ function status_mark(t) {
   return el("span", { class: "status_mark " + t.status, title: `${label}（状態は右の詳細欄で変える）` }, mark);
 }
 
+/// 詳細パネルの進捗のバー。クリック・ドラッグで 10 % 刻みに決める（子を持つタスク・完了したタスクは表示だけ）
+function render_detail_progress(task) {
+  const bar = $("detail_progress");
+  const { pct, computed } = task_progress(task);
+  const fixed = computed || task.status === "done";
+  bar.classList.toggle("fixed", fixed);
+  bar.classList.toggle("unset", !fixed && task.progress == null);
+  bar.style.setProperty("--pct", `${pct}%`);
+  bar.querySelector(".progress_text").textContent = task.status === "done" ? "100%（完了）"
+    : computed ? `${pct}%（子の進捗から計算）`
+    : task.progress == null ? "未入力（クリックで入れる）" : `${pct}%`;
+  bar.title = task.status === "done" ? "完了したので 100%"
+    : computed ? "子の進捗から計算（子の見積もりで重み付け。見積もりのない子があれば均等）"
+    : "何 % 終わったか。クリックかドラッグで 10% 刻み、← → キーでも変えられる（工数の消化率とは別）";
+  bar.setAttribute("aria-valuenow", String(pct));
+  bar.tabIndex = fixed ? -1 : 0;
+  $("detail_progress_clear").hidden = fixed || task.progress == null;
+}
+
+/// 進捗のバーの操作
+function setup_detail_progress() {
+  const bar = $("detail_progress");
+  const editable = () => {
+    const task = state.byId.get(state.selectedId);
+    return task && !bar.classList.contains("fixed") ? task : null;
+  };
+  const at = (ev) => {
+    const r = bar.getBoundingClientRect();
+    return Math.max(0, Math.min(100, Math.round(((ev.clientX - r.left) / r.width) * 10) * 10));
+  };
+  const save = (task, pct) => {
+    if (pct !== task.progress) update(task.id, { progress: pct });
+    else render_detail();
+  };
+  bar.addEventListener("pointerdown", (ev) => {
+    const task = editable();
+    if (!task || ev.button !== 0) return;
+    ev.preventDefault();
+    bar.focus();
+    bar.setPointerCapture(ev.pointerId);
+    let pct = at(ev);
+    const show = () => {
+      bar.classList.remove("unset");
+      bar.style.setProperty("--pct", `${pct}%`);
+      bar.querySelector(".progress_text").textContent = `${pct}%`;
+    };
+    show();
+    const move = (e) => { pct = at(e); show(); };
+    const up = () => {
+      bar.removeEventListener("pointermove", move);
+      bar.removeEventListener("pointerup", up);
+      bar.removeEventListener("lostpointercapture", up);
+      save(task, pct);
+    };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", up);
+    bar.addEventListener("lostpointercapture", up);
+  });
+  bar.addEventListener("keydown", (ev) => {
+    const task = editable();
+    if (!task) return;
+    const cur = task.progress ?? 0;
+    const step = { ArrowRight: 10, ArrowUp: 10, ArrowLeft: -10, ArrowDown: -10 }[ev.key];
+    if (step === undefined) return;
+    ev.preventDefault();
+    save(task, Math.max(0, Math.min(100, cur + step)));
+  });
+  $("detail_progress_clear").addEventListener("click", () => {
+    const task = editable();
+    if (task) update(task.id, { progress: null });
+  });
+}
+
 /// 見積もりがないことを行に出す札
 function estimate_badge(t) {
   return needs_estimate(t) ? [el("span", { class: "estimate_badge", title: "見積もりがありません。右の詳細欄の「見積もり」に入れてください" }, "見積もりなし")] : [];
@@ -766,13 +839,38 @@ function overloaded_periods() {
     .sort((p, q) => (p.start < q.start ? -1 : p.start > q.start ? 1 : 0));
 }
 
-/// バーの太さの段階：見積もりの大きさ（2h 以下は細い、1D 以下は普通、それより大きいと太い）。見積もりがなければ "unknown"
+/// バーの太さの区切り（分）。線表の凡例の「太さ」から変える（既定は 2h と 8h）
+function load_limits() {
+  return { light: state.settings?.load_light_max_min ?? 120, medium: state.settings?.load_medium_max_min ?? 480 };
+}
+
+/// バーの太さの段階：見積もりの大きさ（区切りの「細い」以下は細い、「普通」以下は普通、それより大きいと太い）。見積もりがなければ "unknown"
 function load_level(t) {
   // 他の人の作業は見積もりを求めない（いつまでに終わるかだけを見る）ので、太さは普通・点線にもしない
   if (t.kind === "external") return "other";
   const est = task_estimate(t);
   if (!est) return "unknown";
-  return est <= 120 ? "light" : est <= day_capacity() ? "medium" : "heavy";
+  const lim = load_limits();
+  return est <= lim.light ? "light" : est <= lim.medium ? "medium" : "heavy";
+}
+
+// ---------- 進捗 ----------
+/// 進捗（何 % 終わったか。0〜100）。完了は 100。子を持つタスクは子の進捗を見積もりで重み付けした平均
+/// （見積もりのない子があれば均等）。自分で入れていなければ 0。computed は子から計算したか
+function task_progress(t) {
+  if (t.status === "done") return { pct: 100, computed: false };
+  const kids = children_of(t.id);
+  // 未着手は 0%（サーバーでも、未着手で進捗を入れると作業中にし、未着手に戻すと進捗を消す）
+  if (!kids.length) return { pct: t.status === "todo" ? 0 : t.progress ?? 0, computed: false };
+  const ests = kids.map(task_estimate);
+  const weighted = ests.every((e) => e > 0);
+  let sum = 0, total = 0;
+  kids.forEach((c, i) => {
+    const w = weighted ? ests[i] : 1;
+    sum += task_progress(c).pct * w;
+    total += w;
+  });
+  return { pct: Math.round(sum / total), computed: true };
 }
 
 // ---------- 依存関係 ----------
@@ -1296,6 +1394,7 @@ function render_detail() {
     jiraInfo.replaceChildren(cur ? `工数は親の ${cur.jira_key}（${cur.title}）に送られます` : "");
   }
   fill("detail_estimate", task.estimate_min === null ? "" : fmt_hours(task.estimate_min));
+  render_detail_progress(task);
   const actual = subtree_actual(task);
   // 「その他」：タブを切り替えたときだけ開閉を決める（詳細タブでは開く、ほかでは畳む）。中身は畳んでいても見出しに要約を出す。
   // 開始・終了予定日は、線表ではバーで決めるので「その他」に、詳細タブでは上に置く
@@ -1386,6 +1485,7 @@ function describe_event(e) {
 }
 
 function setup_detail() {
+  setup_detail_progress();
   const tagInput = $("detail_tag_input");
   const addTag = () => {
     const task = state.byId.get(state.selectedId);

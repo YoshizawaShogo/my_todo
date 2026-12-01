@@ -156,6 +156,7 @@ function list_matches(t, f, today) {
 const SORT_COLUMNS = {
   title: (t) => t.title,
   status: (t) => ({ doing: 0, todo: 1, done: 2 })[t.status],
+  progress: (t) => task_progress(t).pct,
   planned_start: (t) => t.planned_start,
   planned_end: (t) => t.planned_end,
   next_action_date: (t) => t.next_action_date,
@@ -242,6 +243,7 @@ function render_list() {
     el("th", { class: "col_check" }),
     sort_header("名前", "title", "col_title"),
     sort_header("状態", "status", "col_status"),
+    sort_header("進捗", "progress", "col_effort"),
     sort_header("開始", "planned_start", "col_date"),
     sort_header("終了", "planned_end", "col_date"),
     sort_header("次の予定", "next_action_date", "col_next"),
@@ -251,11 +253,11 @@ function render_list() {
   );
   const body = el("tbody");
   if (!rows.length) {
-    body.append(el("tr", {}, el("td", { colspan: 9, class: "empty_hint" }, "条件に合うタスクはありません")));
+    body.append(el("tr", {}, el("td", { colspan: 10, class: "empty_hint" }, "条件に合うタスクはありません")));
   }
   for (const k of keys) {
     if (f.group !== "none") {
-      body.append(el("tr", { class: "group_row" }, el("td", { colspan: 9 },
+      body.append(el("tr", { class: "group_row" }, el("td", { colspan: 10 },
         group_label(k, f, today), el("span", { class: "count" }, String(groups.get(k).length)))));
     }
     for (const t of groups.get(k)) body.append(list_row(t, today));
@@ -331,6 +333,7 @@ function list_row(t, today) {
     el("td", { class: "col_check" }, check),
     nameCell,
     el("td", { class: "col_status" }, el("span", { class: "status_badge " + t.status }, STATUS_LABEL[t.status])),
+    el("td", { class: "col_effort", title: task_progress(t).computed ? "子から計算" : "" }, t.status === "done" || t.progress != null || task_progress(t).computed ? `${task_progress(t).pct}%` : ""),
     date_cell(t.planned_start, t, today),
     date_cell(t.planned_end, t, today),
     next,
