@@ -2,6 +2,7 @@
 //! HTTP などの通信には依存しない。
 
 pub mod agenda_service;
+pub mod analysis_service;
 pub mod calendar;
 pub mod jira_service;
 pub mod link_service;

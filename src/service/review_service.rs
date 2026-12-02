@@ -223,6 +223,22 @@ pub fn save(conn: &Connection, task_id: i64, input: ReviewInput) -> ServiceResul
     Ok(())
 }
 
+/// 1 件の振り返り（理由と自由記述）。書いていなければ None
+pub fn get_review(
+    conn: &Connection,
+    task_id: i64,
+) -> ServiceResult<Option<(Vec<ReviewReason>, Option<String>)>> {
+    use rusqlite::OptionalExtension;
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT reasons, note FROM task_review WHERE task_id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(reasons, note)| (serde_json::from_str(&reasons).unwrap_or_default(), note)))
+}
+
 /// 1 件の振り返り（テスト用）
 #[cfg(test)]
 fn get(conn: &Connection, task_id: i64) -> ServiceResult<Option<(String, Option<String>)>> {

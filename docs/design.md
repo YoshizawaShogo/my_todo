@@ -93,7 +93,32 @@ Claude Desktop などの設定ファイルでは：
 { "mcpServers": { "my_todo": { "command": "C:\\tools\\my_todo\\my_todo.exe", "args": ["mcp", "--db", "C:\\tools\\my_todo\\my_todo.db"] } } }
 ```
 
-ツール：`get_schedule`（今日・今週の予定）、`list_tasks`、`get_task`、`add_todo`、`update_task`、`move_task`、`delete_task`、`get_work_day`、`log_work_day`、`list_tags`、`list_templates`、`apply_template`（テンプレートから作る）、`undo`、`redo`
+読むツールを土台にし、書くツールはその一部だけを扱う（読めるものは書けるものより多い）。期限切れ・遅れ・負荷などの判定は `service/analysis_service.rs` にまとめ、画面の「要確認」「今日すること」・イナズマ線と同じ結果を返す。時間はすべて時間（hours）で渡す。Jira への送信は MCP からはできない（画面で確かめてから送る）。
+
+| 読む | 内容 |
+| --- | --- |
+| `get_overview` | 全体：今日すること・要確認・遅れ・作業中・件数 |
+| `get_today` | 画面の「今日すること」 |
+| `get_schedule` | 期限切れ・今日・今週・来週の予定 |
+| `get_alerts` | 画面の「要確認」（記録漏れの日を含む）と、イナズマ線で遅れているタスク |
+| `list_tasks` | 絞り込み（語・状態・タグ・置き場所・担当・知らせ・遅れ/進み・期間・完了日・子のないものだけ）。各タスクに進捗・遅れ/進み・知らせ・依存先 |
+| `get_task` | 1 件のすべて：メモ・関連資料・依存関係（前後と順番が逆か）・進捗・負荷・振り返り・日ごとの工数・子（子孫）・変更履歴 |
+| `list_dependencies` | 依存関係と順番が逆か |
+| `get_work_day` | その日の工数と振り分けの候補 |
+| `get_work_summary` | 期間の工数：日ごと・タスクごと・最上位のタスクごと・タグごと・記録漏れの日。1 件のタスク（子孫を含む）にも絞れる |
+| `list_reviews` | 振り返り（最初の見積もり・実績・内訳・理由） |
+| `get_settings`・`list_tags`・`list_templates` | 設定・タグ・テンプレート |
+
+| 書く | 内容 |
+| --- | --- |
+| `add_todo`・`update_task`・`move_task`・`delete_task` | タスク |
+| `add_dependency`・`remove_dependency` | 依存関係 |
+| `add_link`・`rename_link`・`remove_link` | 関連資料 |
+| `log_work_day` | その日の工数 |
+| `save_review` | 振り返り |
+| `update_settings` | 設定 |
+| `apply_template` | テンプレートから作る |
+| `undo`・`redo` | 元に戻す・やり直し（画面の変更も対象） |
 
 ### Jira 連携
 

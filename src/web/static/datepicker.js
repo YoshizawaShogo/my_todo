@@ -152,18 +152,18 @@ function draw_datepicker() {
     el("span", { class: "dp_title" }, `${y}年${m}月`),
     el("button", { type: "button", class: "dp_nav", title: "次の月", onclick: () => shift(1) }, "▶"));
 
-  // 月曜始まり（アプリの「週」と同じ）
+  // 日曜始まり（壁掛けのカレンダーと同じ見慣れた並び。アプリの「週」の集計は月曜始まりのまま）
   const grid = el("div", { class: "dp_grid" });
-  ["月", "火", "水", "木", "金", "土", "日"].forEach((w, i) =>
-    grid.append(el("span", { class: "dp_wd" + (i === 5 ? " sat" : i === 6 ? " sun" : "") }, w)));
-  const first = monday_of(month);
+  ["日", "月", "火", "水", "木", "金", "土"].forEach((w, i) =>
+    grid.append(el("span", { class: "dp_wd" + (i === 0 ? " sun" : i === 6 ? " sat" : "") }, w)));
+  const first = add_days(month, -weekday_of(month));
   for (let i = 0; i < 42; i++) {
     const d = add_days(first, i);
     const wd = weekday_of(d);
     grid.append(el("button", {
       type: "button",
       class: "dp_day" + (d.slice(0, 7) !== month.slice(0, 7) ? " other" : "") + (d === today ? " today" : "") +
-        (d === selected ? " selected" : "") + (wd === 6 ? " sat" : wd === 0 ? " sun" : ""),
+        (d === selected ? " selected" : "") + (wd === 0 ? " sun" : wd === 6 ? " sat" : ""),
       title: short_date(d),
       onclick: () => pick_date(d),
     }, String(Number(d.slice(8)))));

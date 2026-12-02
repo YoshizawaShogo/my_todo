@@ -1204,7 +1204,9 @@ mod tests {
         assert_eq!(get_task(&conn, a.id).unwrap().progress, None);
         update_task(&conn, a.id, p(r#"{"progress":70}"#)).unwrap();
         assert_eq!(
-            update_task(&conn, a.id, p(r#"{"progress":null}"#)).unwrap().progress,
+            update_task(&conn, a.id, p(r#"{"progress":null}"#))
+                .unwrap()
+                .progress,
             None
         );
         // 未着手で進捗を入れると作業中になり、未着手に戻すと進捗は消える

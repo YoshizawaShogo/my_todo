@@ -5,7 +5,7 @@
   --tag_fg_l: 30%;
   --gantt_name_w: 340px;
   /* 色の役割（増やさないこと。足すときはこの表を見直す）
-     青（--accent）　　：操作の色（ボタン・選択・フォーカス）と、作業中のバー・◆。例外：工数記録の積み上げ棒と行の名前は、タスクを見分けるための 16 色（work.js の WORK_COLORS）を順に使う
+     青（--accent）　　：操作の色（ボタン・選択・フォーカス）と、作業中のバー・◆。例外：工数記録の積み上げ棒と行の名前は、タスクを見分けるための 16 色（work.js の WORK_COLORS）を順に使う。日付を選ぶカレンダーは土曜を青・日曜を赤にする（見慣れた並びに合わせる）
      薄い青（--bar_todo）：未着手のバー
      灰（--bar_done / --done_fg）：完了（目立たせない）
      墨（--ink）　　　：今日（今日の線・予定どおりのイナズマ線・今日の日付）と ▶ 次の予定
@@ -877,7 +877,8 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 }
 .dp_day:hover { background: var(--row_hover); }
 .dp_day.other { color: var(--muted); opacity: 0.5; }
-.dp_wd.sat, .dp_day.sat { color: #2f6fde; }
+/* 例外：日付を選ぶカレンダーだけは、見慣れた壁掛けのカレンダーに合わせて土曜を青・日曜を赤にする（色は既存の役割のものを使う） */
+.dp_wd.sat, .dp_day.sat { color: var(--accent); }
 .dp_wd.sun, .dp_day.sun { color: var(--danger); }
 .dp_day.today { border-color: var(--accent); font-weight: 700; }
 .dp_day.selected, .dp_day.selected:hover { background: var(--accent); color: #fff; opacity: 1; }

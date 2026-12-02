@@ -1,0 +1,702 @@
+//! 画面の線表・「要確認」・「今日すること」と同じ判定を、サーバー側でも出す（MCP 用）。
+//! 画面（app.js・gantt.js・alerts.js）の判定を写したもの。片方を変えたらもう片方も合わせる。
+//! 日付はすべて YYYY-MM-DD の文字列のまま比べる（辞書順 = 日付順）。
+
+use std::collections::HashMap;
+
+use jiff::ToSpan;
+use serde::Serialize;
+
+use super::calendar;
+use crate::model::{Task, TaskKind, TaskStatus};
+
+/// タスクの木を引くための索引
+pub struct Tree<'a> {
+    pub by_id: HashMap<i64, &'a Task>,
+    children: HashMap<i64, Vec<&'a Task>>,
+}
+
+/// 期間（始まり・終わり）。どちらかがないこともある
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Span {
+    pub start: Option<String>,
+    pub end: Option<String>,
+}
+
+/// 負荷：見積もり（分）と期間の平日の数
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Load {
+    pub estimate_min: i64,
+    pub weekdays: i64,
+    pub start: String,
+    pub end: String,
+}
+
+/// 進捗（0〜100）。computed は子の進捗から計算したか
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Progress {
+    pub percent: i64,
+    pub computed: bool,
+}
+
+/// イナズマ線で見た、予定に対する進み具合
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    /// 遅れ
+    Behind,
+    /// 予定どおり
+    OnTrack,
+    /// 進み
+    Ahead,
+}
+
+/// 1 件のタスクの知らせ（期限切れなど）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct TaskAlerts {
+    /// 終了予定日を過ぎても完了していない
+    pub overdue: bool,
+    /// 開始予定日を過ぎても未着手
+    pub late_start: bool,
+    /// 次にやる日を過ぎている
+    pub next_overdue: bool,
+}
+
+/// 詰め込みすぎの期間：まるごと収まるタスクの残りの見積もりの合計が、平日 × 1D を超える
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Overload {
+    pub start: String,
+    pub end: String,
+    /// 残りの見積もりの合計（分）
+    pub total_min: i64,
+    /// 期間の平日 × 1D（分）
+    pub capacity_min: i64,
+    pub task_ids: Vec<i64>,
+}
+
+/// 依存関係（pre を終えてから post を始める）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Dependency {
+    pub pre_id: i64,
+    pub post_id: i64,
+    /// 順番が逆（pre が終わる予定より前に post を始める予定）
+    pub broken: bool,
+}
+
+/// 画面の「要確認」と同じまとまり（タスクの id）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Alerts {
+    pub overdue: Vec<i64>,
+    pub late_start: Vec<i64>,
+    pub next_overdue: Vec<i64>,
+    pub broken_dependencies: Vec<Dependency>,
+    pub no_estimate: Vec<i64>,
+    /// 1 件だけで期間に収まらない（見積もり > 期間の平日 × 1D）
+    pub too_heavy: Vec<i64>,
+    pub overloaded_periods: Vec<Overload>,
+}
+
+/// 画面の「今日すること」と同じまとまり（タスクの id）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TodayList {
+    pub date: String,
+    /// 今日が終了予定日
+    pub end: Vec<i64>,
+    /// 今日が次にやる日
+    pub next_action: Vec<i64>,
+    /// 今日が開始予定日
+    pub start: Vec<i64>,
+    /// 期間の途中（子のないタスクだけ）
+    pub during: Vec<i64>,
+}
+
+fn add_days(d: &str, n: i64) -> Option<String> {
+    let date = super::parse_date(d).ok()?;
+    date.checked_add(n.days()).ok().map(|x| x.to_string())
+}
+
+/// start〜end の日付（両端を含む）。10 年を超えるときは打ち切る
+fn days_in(start: &str, end: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut d = start.to_string();
+    while d.as_str() <= end && out.len() <= 3660 {
+        let next = add_days(&d, 1);
+        out.push(d);
+        match next {
+            Some(n) => d = n,
+            None => break,
+        }
+    }
+    out
+}
+
+fn is_weekday(d: &str) -> bool {
+    super::parse_date(d).is_ok_and(calendar::is_weekday)
+}
+
+/// 期間の平日（平日がなければ全部の日）
+pub fn work_days(start: &str, end: &str) -> Vec<String> {
+    let all = days_in(start, end);
+    let weekdays: Vec<String> = all.iter().filter(|d| is_weekday(d)).cloned().collect();
+    if weekdays.is_empty() { all } else { weekdays }
+}
+
+/// 期間の平日の数（平日がなければ日数）
+pub fn weekdays_in(start: &str, end: &str) -> i64 {
+    work_days(start, end).len() as i64
+}
+
+impl<'a> Tree<'a> {
+    pub fn new(tasks: &'a [Task]) -> Self {
+        let mut children: HashMap<i64, Vec<&Task>> = HashMap::new();
+        for t in tasks {
+            if let Some(p) = t.parent_id {
+                children.entry(p).or_default().push(t);
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_by_key(|t| (t.sort_order, t.id));
+        }
+        Tree {
+            by_id: tasks.iter().map(|t| (t.id, t)).collect(),
+            children,
+        }
+    }
+
+    pub fn children(&self, id: i64) -> &[&'a Task] {
+        self.children.get(&id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// バーにする期間：予定を優先し、なければ実績（着手日・完了日）で補う
+    pub fn span_of(t: &Task) -> Span {
+        let start = t
+            .planned_start
+            .clone()
+            .or_else(|| t.started_at.as_ref().map(|s| s.chars().take(10).collect()));
+        let end = t.planned_end.clone().or_else(|| match t.status {
+            TaskStatus::Done => t
+                .completed_at
+                .as_ref()
+                .map(|s| s.chars().take(10).collect()),
+            TaskStatus::Todo | TaskStatus::Doing => None,
+        });
+        Span { start, end }
+    }
+
+    /// 子孫の期間をまとめた範囲（親の「子の範囲」）
+    pub fn subtree_span(&self, t: &Task) -> Option<Span> {
+        let mut lo: Option<String> = None;
+        let mut hi: Option<String> = None;
+        let mut stack: Vec<&Task> = self.children(t.id).to_vec();
+        while let Some(x) = stack.pop() {
+            let s = Self::span_of(x);
+            let next = match x.status {
+                TaskStatus::Done => None,
+                TaskStatus::Todo | TaskStatus::Doing => x.next_action_date.clone(),
+            };
+            for d in [s.start, s.end, next].into_iter().flatten() {
+                if lo.as_ref().is_none_or(|l| d < *l) {
+                    lo = Some(d.clone());
+                }
+                if hi.as_ref().is_none_or(|h| d > *h) {
+                    hi = Some(d);
+                }
+            }
+            stack.extend(self.children(x.id));
+        }
+        lo.map(|l| Span {
+            start: Some(l),
+            end: hi,
+        })
+    }
+
+    /// 依存関係で使う日付：始まり（なければ終わり）と終わり（なければ始まり）。日付のない親は子の範囲
+    fn dep_dates(&self, t: &Task) -> Span {
+        let mut s = Self::span_of(t);
+        if s.start.is_none()
+            && s.end.is_none()
+            && let Some(sub) = self.subtree_span(t)
+        {
+            s = sub;
+        }
+        Span {
+            start: s.start.clone().or_else(|| s.end.clone()),
+            end: s.end.or(s.start),
+        }
+    }
+
+    /// 順番が逆か。どちらかが完了していれば問題にしない
+    pub fn dependency_broken(&self, pre: &Task, post: &Task) -> bool {
+        if pre.status == TaskStatus::Done || post.status == TaskStatus::Done {
+            return false;
+        }
+        let a = self.dep_dates(pre);
+        let b = self.dep_dates(post);
+        matches!((a.end, b.start), (Some(e), Some(s)) if s < e)
+    }
+
+    /// すべての依存関係
+    pub fn dependencies(&self, tasks: &[Task]) -> Vec<Dependency> {
+        let mut out = Vec::new();
+        for post in tasks {
+            for pre_id in &post.depends_on {
+                if let Some(pre) = self.by_id.get(pre_id) {
+                    out.push(Dependency {
+                        pre_id: *pre_id,
+                        post_id: post.id,
+                        broken: self.dependency_broken(pre, post),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// 見積もり（分）：自分の見積もり、なければ子の見積もりの合計
+    pub fn estimate(&self, t: &Task) -> Option<i64> {
+        if let Some(e) = t.estimate_min.filter(|e| *e > 0) {
+            return Some(e);
+        }
+        let ests: Vec<i64> = self
+            .children(t.id)
+            .iter()
+            .filter_map(|c| self.estimate(c))
+            .collect();
+        if ests.is_empty() {
+            None
+        } else {
+            Some(ests.iter().sum())
+        }
+    }
+
+    /// 子孫のどれかに自分の見積もりがあるか
+    fn has_descendant_estimate(&self, t: &Task) -> bool {
+        self.children(t.id)
+            .iter()
+            .any(|c| c.estimate_min.is_some_and(|e| e > 0) || self.has_descendant_estimate(c))
+    }
+
+    /// 子孫も含めた実績（分）
+    pub fn subtree_actual(&self, t: &Task) -> i64 {
+        t.actual_min
+            + self
+                .children(t.id)
+                .iter()
+                .map(|c| self.subtree_actual(c))
+                .sum::<i64>()
+    }
+
+    pub fn load(&self, t: &Task) -> Option<Load> {
+        let estimate_min = self.estimate(t)?;
+        let s = Self::span_of(t);
+        let start = s.start.clone().or_else(|| s.end.clone())?;
+        let end = s.end.or(s.start)?;
+        if start > end {
+            return None;
+        }
+        Some(Load {
+            estimate_min,
+            weekdays: weekdays_in(&start, &end),
+            start,
+            end,
+        })
+    }
+
+    /// 1 件だけで期間に収まらない
+    pub fn too_heavy(&self, t: &Task, day_min: i64) -> bool {
+        t.status != TaskStatus::Done
+            && self
+                .load(t)
+                .is_some_and(|l| l.estimate_min > l.weekdays * day_min)
+    }
+
+    pub fn needs_estimate(&self, t: &Task) -> bool {
+        match (t.status, t.kind) {
+            (TaskStatus::Done, _) | (_, TaskKind::External) => false,
+            (TaskStatus::Todo | TaskStatus::Doing, TaskKind::Own) => self.estimate(t).is_none(),
+        }
+    }
+
+    /// 進捗。完了は 100。子があれば子の進捗を見積もりで重み付けした平均（見積もりのない子があれば均等）
+    pub fn progress(&self, t: &Task) -> Progress {
+        if t.status == TaskStatus::Done {
+            return Progress {
+                percent: 100,
+                computed: false,
+            };
+        }
+        let kids = self.children(t.id);
+        if kids.is_empty() {
+            let percent = match t.status {
+                TaskStatus::Todo => 0,
+                TaskStatus::Doing | TaskStatus::Done => t.progress.unwrap_or(0),
+            };
+            return Progress {
+                percent,
+                computed: false,
+            };
+        }
+        let ests: Vec<Option<i64>> = kids.iter().map(|c| self.estimate(c)).collect();
+        let weighted = ests.iter().all(Option::is_some);
+        let (mut sum, mut total) = (0.0, 0.0);
+        for (c, e) in kids.iter().zip(&ests) {
+            let w = if weighted { e.unwrap_or(1) as f64 } else { 1.0 };
+            sum += self.progress(c).percent as f64 * w;
+            total += w;
+        }
+        Progress {
+            percent: (sum / total).round() as i64,
+            computed: true,
+        }
+    }
+
+    /// 進捗を見る期間：自分の期間、なければ（親なら）子の範囲
+    fn progress_span(&self, t: &Task) -> Option<(String, String)> {
+        let s = Self::span_of(t);
+        if let (Some(a), Some(b)) = (&s.start, &s.end)
+            && a <= b
+        {
+            return Some((a.clone(), b.clone()));
+        }
+        if self.children(t.id).is_empty() {
+            return None;
+        }
+        let sub = self.subtree_span(t)?;
+        Some((sub.start?, sub.end?))
+    }
+
+    /// イナズマ線の判定：期間の平日のうち、進捗の割合だけこなしたとみなして今日と比べる。
+    /// 完了したタスクと期間のないタスクは None
+    pub fn pace(&self, t: &Task, today: &str) -> Option<Pace> {
+        if t.status == TaskStatus::Done {
+            return None;
+        }
+        let (start, end) = self.progress_span(t)?;
+        let days = work_days(&start, &end);
+        let n = days.len() as f64;
+        let k = self.progress(t).percent as f64 / 100.0 * n;
+        let before = days.iter().filter(|d| d.as_str() < today).count() as f64;
+        let upto = before
+            + if days.iter().any(|d| d == today) {
+                1.0
+            } else {
+                0.0
+            };
+        let eps = 1e-6;
+        Some(if k < before - eps {
+            Pace::Behind
+        } else if k > upto + eps {
+            Pace::Ahead
+        } else {
+            Pace::OnTrack
+        })
+    }
+
+    pub fn alerts_of(t: &Task, today: &str) -> TaskAlerts {
+        if t.status == TaskStatus::Done {
+            return TaskAlerts::default();
+        }
+        let overdue = t.planned_end.as_deref().is_some_and(|e| e < today);
+        TaskAlerts {
+            overdue,
+            late_start: !overdue
+                && t.status == TaskStatus::Todo
+                && t.planned_start.as_deref().is_some_and(|s| s < today),
+            next_overdue: t.next_action_date.as_deref().is_some_and(|d| d < today),
+        }
+    }
+
+    /// 詰め込みすぎの期間（ほかの期間を含む広い期間は省き、いちばん狭いものだけ）
+    pub fn overloaded_periods(&self, tasks: &[Task], day_min: i64, today: &str) -> Vec<Overload> {
+        struct Item {
+            id: i64,
+            start: String,
+            end: String,
+            remaining: i64,
+        }
+        let mut items = Vec::new();
+        for t in tasks {
+            let skip = t.status == TaskStatus::Done
+                || t.kind == TaskKind::External
+                || t.estimate_min.is_none_or(|e| e <= 0)
+                || self.has_descendant_estimate(t);
+            if skip {
+                continue;
+            }
+            let Some(l) = self.load(t) else { continue };
+            if l.end.as_str() < today {
+                continue;
+            }
+            let remaining = (t.estimate_min.unwrap_or(0) - t.actual_min).max(0);
+            if remaining == 0 {
+                continue;
+            }
+            let start = if l.start.as_str() > today {
+                l.start
+            } else {
+                today.to_string()
+            };
+            items.push(Item {
+                id: t.id,
+                start,
+                end: l.end,
+                remaining,
+            });
+        }
+        let mut starts: Vec<&String> = items.iter().map(|x| &x.start).collect();
+        starts.sort();
+        starts.dedup();
+        let mut ends: Vec<&String> = items.iter().map(|x| &x.end).collect();
+        ends.sort();
+        ends.dedup();
+        let mut bad = Vec::new();
+        for a in &starts {
+            for b in &ends {
+                if b < a {
+                    continue;
+                }
+                let inside: Vec<&Item> = items
+                    .iter()
+                    .filter(|x| &&x.start >= a && &&x.end <= b)
+                    .collect();
+                if inside.len() < 2 {
+                    continue;
+                }
+                let total: i64 = inside.iter().map(|x| x.remaining).sum();
+                let cap = weekdays_in(a, b) * day_min;
+                if total > cap + 1 {
+                    bad.push(Overload {
+                        start: (*a).clone(),
+                        end: (*b).clone(),
+                        total_min: total,
+                        capacity_min: cap,
+                        task_ids: inside.iter().map(|x| x.id).collect(),
+                    });
+                }
+            }
+        }
+        let narrowest: Vec<Overload> = bad
+            .iter()
+            .filter(|p| {
+                !bad.iter().any(|q| {
+                    q != *p
+                        && q.start >= p.start
+                        && q.end <= p.end
+                        && (q.start > p.start || q.end < p.end)
+                })
+            })
+            .cloned()
+            .collect();
+        let mut out = narrowest;
+        out.sort_by(|p, q| p.start.cmp(&q.start));
+        out
+    }
+
+    /// 画面の「要確認」（工数の記録漏れは DB を見るので別）
+    pub fn alerts(&self, tasks: &[Task], day_min: i64, today: &str) -> Alerts {
+        let mut a = Alerts {
+            overdue: Vec::new(),
+            late_start: Vec::new(),
+            next_overdue: Vec::new(),
+            broken_dependencies: Vec::new(),
+            no_estimate: Vec::new(),
+            too_heavy: Vec::new(),
+            overloaded_periods: self.overloaded_periods(tasks, day_min, today),
+        };
+        for t in tasks.iter().filter(|t| t.kind == TaskKind::Own) {
+            let x = Self::alerts_of(t, today);
+            if x.overdue {
+                a.overdue.push(t.id);
+            }
+            if x.late_start {
+                a.late_start.push(t.id);
+            }
+            if x.next_overdue {
+                a.next_overdue.push(t.id);
+            }
+            if self.needs_estimate(t) {
+                a.no_estimate.push(t.id);
+            }
+            if self.too_heavy(t, day_min) {
+                a.too_heavy.push(t.id);
+            }
+        }
+        a.broken_dependencies = self
+            .dependencies(tasks)
+            .into_iter()
+            .filter(|d| d.broken)
+            .collect();
+        a
+    }
+
+    /// 画面の「今日すること」
+    pub fn today_list(&self, tasks: &[Task], today: &str) -> TodayList {
+        let mut l = TodayList {
+            date: today.to_string(),
+            end: Vec::new(),
+            next_action: Vec::new(),
+            start: Vec::new(),
+            during: Vec::new(),
+        };
+        for t in tasks {
+            if t.kind == TaskKind::External || t.status == TaskStatus::Done {
+                continue;
+            }
+            let is = |d: &Option<String>| d.as_deref() == Some(today);
+            if is(&t.planned_end) {
+                l.end.push(t.id);
+            } else if is(&t.next_action_date) {
+                l.next_action.push(t.id);
+            } else if is(&t.planned_start) {
+                l.start.push(t.id);
+            } else if let (Some(s), Some(e)) = (&t.planned_start, &t.planned_end)
+                && s.as_str() < today
+                && today < e.as_str()
+                && self.children(t.id).is_empty()
+            {
+                l.during.push(t.id);
+            }
+        }
+        l
+    }
+}
+
+/// 期間の中の平日で、勤務時間を記録していない日（recorded は記録した日）
+pub fn unrecorded_weekdays(from: &str, to: &str, recorded: &[String]) -> Vec<String> {
+    if to < from {
+        return Vec::new();
+    }
+    days_in(from, to)
+        .into_iter()
+        .filter(|d| is_weekday(d) && !recorded.contains(d))
+        .collect()
+}
+
+/// その週の月曜
+pub fn monday_of(d: &str) -> Option<String> {
+    let date = super::parse_date(d).ok()?;
+    let back = i64::from(date.weekday().to_monday_zero_offset());
+    date.checked_sub(back.days()).ok().map(|x| x.to_string())
+}
+
+/// 前の日
+pub fn day_before(d: &str) -> Option<String> {
+    add_days(d, -1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+    use crate::model::{NewTask, TaskPatch};
+    use crate::service::task_service as ts;
+    use rusqlite::Connection;
+
+    fn add(conn: &Connection, title: &str, parent: Option<i64>, patch: TaskPatch) -> i64 {
+        let t = ts::create_task(
+            conn,
+            NewTask {
+                title: title.into(),
+                parent_id: parent,
+                inbox: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ts::update_task(conn, t.id, patch).unwrap();
+        t.id
+    }
+
+    fn dates(s: &str, e: &str) -> TaskPatch {
+        TaskPatch {
+            planned_start: Some(Some(s.into())),
+            planned_end: Some(Some(e.into())),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn weekdays_skip_weekends() {
+        // 2026-11-30 は月曜
+        assert_eq!(weekdays_in("2026-11-30", "2026-12-06"), 5);
+        assert_eq!(weekdays_in("2026-12-05", "2026-12-06"), 2); // 平日がなければ日数
+        assert_eq!(monday_of("2026-12-03").unwrap(), "2026-11-30");
+        assert_eq!(
+            unrecorded_weekdays("2026-11-27", "2026-12-01", &["2026-11-30".into()]),
+            ["2026-11-27", "2026-12-01"]
+        );
+    }
+
+    #[test]
+    fn progress_pace_and_alerts() {
+        let conn = db::open_in_memory().unwrap();
+        let p = add(&conn, "親", None, TaskPatch::default());
+        // 月〜金の 5 日。水曜（12-02）の時点で 20% → 遅れ、60% → 予定どおり、80% → 進み
+        let a = add(&conn, "A", Some(p), dates("2026-11-30", "2026-12-04"));
+        let b = add(
+            &conn,
+            "B",
+            Some(p),
+            TaskPatch {
+                estimate_min: Some(Some(600)),
+                ..dates("2026-11-30", "2026-12-04")
+            },
+        );
+        ts::update_task(
+            &conn,
+            a,
+            TaskPatch {
+                progress: Some(Some(20)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tasks = ts::list_tasks(&conn).unwrap();
+        let tree = Tree::new(&tasks);
+        let get = |id| tree.by_id[&id];
+        assert_eq!(tree.pace(get(a), "2026-12-02"), Some(Pace::Behind));
+        assert_eq!(tree.pace(get(a), "2026-11-30"), Some(Pace::OnTrack));
+        // 子の見積もりがそろっていないので均等：(20 + 0) / 2
+        assert_eq!(
+            tree.progress(get(p)),
+            Progress {
+                percent: 10,
+                computed: true
+            }
+        );
+        let al = tree.alerts(&tasks, 480, "2026-12-02");
+        assert_eq!(al.no_estimate, [a]); // 親は子の見積もりがあるので出ない
+        assert!(al.too_heavy.is_empty()); // 600 分 < 5 日 × 480 分
+        assert!(
+            tree.alerts(&tasks, 100, "2026-12-02")
+                .too_heavy
+                .contains(&b)
+        );
+        let al = tree.alerts(&tasks, 480, "2026-12-07");
+        assert_eq!(al.overdue.len(), 2);
+        let today = tree.today_list(&tasks, "2026-12-02");
+        assert_eq!(today.during, [a, b]);
+        assert_eq!(tree.today_list(&tasks, "2026-12-04").end, [a, b]);
+    }
+
+    #[test]
+    fn broken_dependency_and_overload() {
+        let conn = db::open_in_memory().unwrap();
+        let est = |m| TaskPatch {
+            estimate_min: Some(Some(m)),
+            ..dates("2026-12-01", "2026-12-02")
+        };
+        let a = add(&conn, "A", None, est(480));
+        let b = add(&conn, "B", None, est(600));
+        ts::add_dependency(&conn, a, b).unwrap();
+        let tasks = ts::list_tasks(&conn).unwrap();
+        let tree = Tree::new(&tasks);
+        let deps = tree.dependencies(&tasks);
+        assert_eq!(deps.len(), 1);
+        assert!(deps[0].broken); // B が A の終わる前に始まる
+        let over = tree.overloaded_periods(&tasks, 480, "2026-12-01");
+        assert_eq!(over.len(), 1);
+        assert_eq!(over[0].total_min, 1080);
+        assert_eq!(over[0].capacity_min, 960);
+    }
+}

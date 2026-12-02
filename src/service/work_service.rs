@@ -146,12 +146,18 @@ pub fn update_settings(conn: &Connection, patch: SettingsPatch) -> ServiceResult
     }
     if patch.load_light_max_min.is_some() || patch.load_medium_max_min.is_some() {
         let current = get_settings(&tx)?;
-        let light = patch.load_light_max_min.unwrap_or(current.load_light_max_min);
-        let medium = patch.load_medium_max_min.unwrap_or(current.load_medium_max_min);
+        let light = patch
+            .load_light_max_min
+            .unwrap_or(current.load_light_max_min);
+        let medium = patch
+            .load_medium_max_min
+            .unwrap_or(current.load_medium_max_min);
         // 上限は 100 日分（8 時間 × 100）。細い < 普通 でなければならない
-        if !(1..=800 * 60).contains(&light) || !(1..=800 * 60).contains(&medium) || light >= medium {
+        if !(1..=800 * 60).contains(&light) || !(1..=800 * 60).contains(&medium) || light >= medium
+        {
             return Err(ServiceError::Invalid(
-                "太さの区切りは「細い」の上限 < 「普通」の上限にしてください（800 時間まで）".into(),
+                "太さの区切りは「細い」の上限 < 「普通」の上限にしてください（800 時間まで）"
+                    .into(),
             ));
         }
         super::set_setting(&tx, SettingKey::LoadLightMaxMin, &light.to_string())?;
@@ -349,6 +355,39 @@ pub fn list_days(conn: &Connection, from: &str, to: &str) -> ServiceResult<Vec<D
         })?
         .collect::<Result<_, _>>()?;
     Ok(days)
+}
+
+/// 記録した工数の明細（日付・タスク・分）。期間内、日付順
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EntryRow {
+    pub date: String,
+    pub task_id: i64,
+    pub minutes: i64,
+}
+
+pub fn list_entries(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    task_id: Option<i64>,
+) -> ServiceResult<Vec<EntryRow>> {
+    check_date(from)?;
+    check_date(to)?;
+    let mut stmt = conn.prepare(
+        "SELECT work_date, task_id, SUM(minutes) FROM time_entry \
+         WHERE work_date BETWEEN ?1 AND ?2 AND (?3 IS NULL OR task_id = ?3) \
+         GROUP BY work_date, task_id ORDER BY work_date, task_id",
+    )?;
+    let rows = stmt
+        .query_map(params![from, to, task_id], |r| {
+            Ok(EntryRow {
+                date: r.get(0)?,
+                task_id: r.get(1)?,
+                minutes: r.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 #[cfg(test)]
