@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use crate::error::{AppError, AppResult};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// 番号順に適用するマイグレーション。PRAGMA user_version に適用済みの数を記録する。
@@ -17,25 +17,26 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/010_dependencies.sql"),
     include_str!("../migrations/011_reviews.sql"),
     include_str!("../migrations/012_progress.sql"),
+    include_str!("../migrations/013_load_thresholds_from.sql"),
 ];
 
-pub fn open(path: &Path) -> Result<Connection> {
+pub fn open(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)
-        .with_context(|| format!("データベースを開けません: {}", path.display()))?;
+        .map_err(|e| AppError::db(format!("データベースを開けません: {}", path.display()), e))?;
     // 画面（serve）と MCP（mcp）が別プロセスで同じファイルを開くので、書き込みが重なったら待つ
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     // ほかのアプリの SQLite ファイルを選んでしまったときに、表を足したり WAL に変えたりしない
-    check_is_my_todo(&conn).with_context(|| format!("{}", path.display()))?;
+    check_is_my_todo(&conn, path).map_err(|e| e.in_file(path))?;
     set_wal(&conn)?;
     prepare(conn)
 }
 
 #[cfg(test)]
-pub fn open_in_memory() -> Result<Connection> {
+pub fn open_in_memory() -> AppResult<Connection> {
     prepare(Connection::open_in_memory()?)
 }
 
-fn prepare(conn: Connection) -> Result<Connection> {
+fn prepare(conn: Connection) -> AppResult<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrate(&conn)?;
     // 前回の実行が途中で止まり、元に戻すの記録モードのまま残っていたら戻す
@@ -48,7 +49,7 @@ fn prepare(conn: Connection) -> Result<Connection> {
 
 /// WAL に切り替える。切り替えは busy_timeout で待ってくれないので、ほかのプロセスが同時に開いていて
 /// ロックが取れないときは少し待ってやり直す
-fn set_wal(conn: &Connection) -> Result<()> {
+fn set_wal(conn: &Connection) -> AppResult<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match conn.pragma_update(None, "journal_mode", "WAL") {
@@ -59,27 +60,30 @@ fn set_wal(conn: &Connection) -> Result<()> {
             {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(e) => return Err(e).context("WAL に切り替えられません"),
+            Err(e) => return Err(AppError::db("WAL に切り替えられません", e)),
         }
     }
 }
 
-fn user_version(conn: &Connection) -> Result<usize> {
+fn user_version(conn: &Connection) -> AppResult<usize> {
     let v: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     Ok(usize::try_from(v).unwrap_or(usize::MAX))
 }
 
 /// 空のファイルか、my_todo のデータベースか。新しい版の my_todo で作られたものも開かない
-fn check_is_my_todo(conn: &Connection) -> Result<()> {
+fn check_is_my_todo(conn: &Connection, path: &Path) -> AppResult<()> {
     // 版と表の一覧を同じ時点で読む（別々に読むと、間にほかのプロセスがマイグレーションを確定して食い違う）
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
     let conn = &*tx;
     let version = user_version(conn)?;
     if version > MIGRATIONS.len() {
-        anyhow::bail!(
-            "このデータベースは新しい版の my_todo で作られています（形式 {version}、この版は {} まで）。新しい版の my_todo で開いてください",
-            MIGRATIONS.len()
-        );
+        return Err(AppError::not_my_todo(
+            path,
+            format!(
+                "このデータベースは新しい版の my_todo で作られています（形式 {version}、この版は {} まで）。新しい版の my_todo で開いてください",
+                MIGRATIONS.len()
+            ),
+        ));
     }
     let has_tables: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%')",
@@ -92,9 +96,10 @@ fn check_is_my_todo(conn: &Connection) -> Result<()> {
         |r| r.get(0),
     )?;
     if has_tables && (version == 0 || !has_task) {
-        anyhow::bail!(
-            "my_todo のデータベースではありません（ほかのアプリのファイルかもしれません）"
-        );
+        return Err(AppError::not_my_todo(
+            path,
+            "my_todo のデータベースではありません（ほかのアプリのファイルかもしれません）",
+        ));
     }
     tx.commit()?;
     Ok(())
@@ -102,15 +107,19 @@ fn check_is_my_todo(conn: &Connection) -> Result<()> {
 
 /// 未適用のマイグレーションを 1 つずつ適用する。画面と MCP が同時に起動しても二重に適用しないよう、
 /// 書き込みのロックを取ってから（BEGIN IMMEDIATE）適用済みの数を読み直す
-fn migrate(conn: &Connection) -> Result<()> {
+fn migrate(conn: &Connection) -> AppResult<()> {
     loop {
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
         let applied = user_version(&tx)?;
         let Some(sql) = MIGRATIONS.get(applied) else {
             return Ok(());
         };
-        tx.execute_batch(sql)
-            .with_context(|| format!("マイグレーション {} に失敗しました", applied + 1))?;
+        tx.execute_batch(sql).map_err(|e| {
+            AppError::db(
+                format!("マイグレーション {} に失敗しました", applied + 1),
+                e,
+            )
+        })?;
         tx.pragma_update(None, "user_version", (applied + 1) as i64)?;
         tx.commit()?;
     }
@@ -165,7 +174,7 @@ mod tests {
             let handles: Vec<_> = (0..2)
                 .map(|_| {
                     let p = path.clone();
-                    std::thread::spawn(move || open(&p).map(|_| ()).map_err(|e| format!("{e:#}")))
+                    std::thread::spawn(move || open(&p).map(|_| ()).map_err(|e| format!("{e}")))
                 })
                 .collect();
             for h in handles {

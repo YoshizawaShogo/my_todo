@@ -11,6 +11,7 @@ use serde_json::json;
 use super::AppState;
 use crate::model::{MoveTarget, NewTask, Placement, TagCount, Task, TaskEvent, TaskPatch};
 use crate::service::agenda_service::{self, Agenda};
+use crate::service::analysis_service::{self, Board};
 use crate::service::template_service::{self, Template, TemplateSummary};
 use crate::service::work_service::{self, DaySummary, SaveDay, Settings, SettingsPatch, WorkDay};
 use crate::service::{ServiceError, link_service, review_service, task_service, undo_service};
@@ -42,6 +43,7 @@ pub fn router() -> Router<AppState> {
             "/links/{id}",
             axum::routing::patch(rename_link).delete(delete_link),
         )
+        .route("/board", get(get_board))
         .route("/agenda", get(get_agenda))
         .route("/tags", get(list_tags))
         .route("/work_days", get(list_work_days))
@@ -225,6 +227,15 @@ async fn get_agenda(State(s): State<AppState>, Query(q): Query<AgendaQuery>) -> 
         None => crate::service::today(),
     };
     with_conn(&s, |c| agenda_service::agenda(c, today)).map(Json)
+}
+
+/// 画面に渡すもの一式（タスクと、期限切れ・遅れ・負荷などの判定）。判定はサーバーだけで行う
+async fn get_board(State(s): State<AppState>, Query(q): Query<AgendaQuery>) -> ApiResult<Board> {
+    let today = match q.today {
+        Some(d) => d,
+        None => crate::service::today().to_string(),
+    };
+    with_conn(&s, |c| analysis_service::board(c, &today)).map(Json)
 }
 
 async fn list_tags(State(s): State<AppState>) -> ApiResult<Vec<TagCount>> {
@@ -594,7 +605,7 @@ async fn open_database(State(s): State<AppState>, Json(req): Json<OpenDb>) -> Re
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("このファイルは開けません（my_todo のデータベースではないかもしれません）: {e:#}") })),
+                Json(json!({ "error": format!("このファイルは開けません（my_todo のデータベースではないかもしれません）: {e}") })),
             )
                 .into_response();
         }

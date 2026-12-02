@@ -7,6 +7,7 @@ mod str_enum;
 
 mod config;
 mod db;
+mod error;
 mod file_dialog;
 mod jira;
 mod link_title;
@@ -17,7 +18,7 @@ mod web;
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use error::{AppError, AppResult};
 
 const USAGE: &str = "\
 使い方: my_todo [serve] [オプション]
@@ -67,7 +68,11 @@ fn is_cargo_target_dir(dir: &std::path::Path) -> bool {
         .any(|d| d.file_name().is_some_and(|n| n == "target"))
 }
 
-fn parse_args() -> Result<Option<Options>> {
+fn args_error(msg: &str) -> AppError {
+    AppError::Args(msg.to_string())
+}
+
+fn parse_args() -> AppResult<Option<Options>> {
     let mut opts = Options {
         mode: Mode::Serve,
         db_path: None,
@@ -80,13 +85,16 @@ fn parse_args() -> Result<Option<Options>> {
         match arg.as_str() {
             "serve" => opts.mode = Mode::Serve,
             "mcp" => opts.mode = Mode::Mcp,
-            "--db" => opts.db_path = Some(args.next().context("--db に値がありません")?.into()),
+            "--db" => {
+                let v = args.next();
+                opts.db_path = Some(v.ok_or_else(|| args_error("--db に値がありません"))?.into());
+            }
             "--port" => {
                 opts.port = args
                     .next()
-                    .context("--port に値がありません")?
+                    .ok_or_else(|| args_error("--port に値がありません"))?
                     .parse()
-                    .context("--port は数値で指定してください")?
+                    .map_err(|_| args_error("--port は数値で指定してください"))?
             }
             "--no_open" => opts.open_browser = false,
             "--keep_running" => opts.keep_running = true,
@@ -94,7 +102,7 @@ fn parse_args() -> Result<Option<Options>> {
                 println!("{USAGE}");
                 return Ok(None);
             }
-            other => bail!("不明な引数です: {other}\n\n{USAGE}"),
+            other => return Err(args_error(&format!("不明な引数です: {other}\n\n{USAGE}"))),
         }
     }
     Ok(Some(opts))
@@ -121,11 +129,11 @@ fn main() {
         }
     }));
     let result = tokio::runtime::Runtime::new()
-        .context("非同期処理の準備ができません")
+        .map_err(|e| AppError::io("非同期処理の準備ができません", e))
         .and_then(|rt| rt.block_on(run()));
     if let Err(e) = result {
-        eprintln!("my_todo: エラー: {e:#}");
-        show_error(&format!("my_todo を起動できませんでした。\n\n{e:#}"));
+        eprintln!("my_todo: エラー: {e}");
+        show_error(&format!("my_todo を起動できませんでした。\n\n{e}"));
         std::process::exit(1);
     }
 }
@@ -142,7 +150,7 @@ fn show_error(msg: &str) {
     let _ = msg;
 }
 
-async fn run() -> Result<()> {
+async fn run() -> AppResult<()> {
     let Some(opts) = parse_args()? else {
         return Ok(());
     };

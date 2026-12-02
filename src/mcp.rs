@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 
-use anyhow::Result;
+use crate::error::AppResult;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -34,7 +34,7 @@ const INSTRUCTIONS: &str = "個人の工数管理アプリ my_todo のタスク�
 気になる点は get_alerts（画面の「要確認」）、工数の振り返りは get_work_summary と list_reviews。\
 思いついた ToDo は add_todo（既定で未分類に入る）を使う。";
 
-pub fn run(conn: &Connection) -> Result<()> {
+pub fn run(conn: &Connection) -> AppResult<()> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -235,8 +235,8 @@ fn settings_props() -> Value {
     json!({ "type": "object", "properties": {
         "hours_per_day": { "type": "number", "description": "1D（1 人日）の時間" },
         "default_work_hours": { "type": "number", "description": "新しい日の勤務時間の初期値" },
-        "load_light_max_hours": { "type": "number", "description": "線表のバーの太さの区切り：これ以下の見積もりは「細い」" },
-        "load_medium_max_hours": { "type": "number", "description": "これ以下は「普通」、より大きいと「太い」（細い < 普通 で指定）" }
+        "load_heavy_from_hours": { "type": "number", "description": "線表のバーの太さの区切り：見積もりがこれ以上なら「太い」" },
+        "load_medium_from_hours": { "type": "number", "description": "これ以上なら「普通」、より小さいと「細い」（太い > 普通 で指定）" }
     } })
 }
 
@@ -865,8 +865,8 @@ fn run_tool(conn: &Connection, name: &str, args: &Value) -> ToolResult {
             let patch = SettingsPatch {
                 minutes_per_day: arg_hours_min(args, "hours_per_day")?,
                 default_work_min: arg_hours_min(args, "default_work_hours")?,
-                load_light_max_min: arg_hours_min(args, "load_light_max_hours")?,
-                load_medium_max_min: arg_hours_min(args, "load_medium_max_hours")?,
+                load_heavy_from_min: arg_hours_min(args, "load_heavy_from_hours")?,
+                load_medium_from_min: arg_hours_min(args, "load_medium_from_hours")?,
             };
             svc(undo_service::record(conn, "AI:設定の変更", |c| {
                 work_service::update_settings(c, patch)
@@ -1014,8 +1014,8 @@ fn settings_result(conn: &Connection) -> ToolResult {
     Ok(json!({
         "hours_per_day": hours(s.minutes_per_day),
         "default_work_hours": hours(s.default_work_min),
-        "load_light_max_hours": hours(s.load_light_max_min),
-        "load_medium_max_hours": hours(s.load_medium_max_min),
+        "load_heavy_from_hours": hours(s.load_heavy_from_min),
+        "load_medium_from_hours": hours(s.load_medium_from_min),
         "review_reasons": ReviewReason::ALL.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
     }))
 }
@@ -1475,17 +1475,7 @@ impl<'a> TaskIndex<'a> {
     fn alerts(&self, conn: &Connection) -> ToolResult {
         let today = &self.ctx.today;
         let a = self.tree.alerts(&self.ctx.tasks, self.ctx.day_min, today);
-        let unrecorded = match (
-            analysis_service::monday_of(today),
-            analysis_service::day_before(today),
-        ) {
-            (Some(mon), Some(yesterday)) if yesterday >= mon => {
-                let days = svc(work_service::list_days(conn, &mon, &yesterday))?;
-                let recorded: Vec<String> = days.into_iter().map(|d| d.date).collect();
-                analysis_service::unrecorded_weekdays(&mon, &yesterday, &recorded)
-            }
-            (Some(_) | None, Some(_) | None) => Vec::new(),
-        };
+        let unrecorded = svc(analysis_service::unrecorded_this_week(conn, today))?;
         Ok(json!({
             "date": today,
             "counts": {

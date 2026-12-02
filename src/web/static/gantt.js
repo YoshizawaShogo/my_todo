@@ -262,20 +262,20 @@ function gantt_pinned_only(t) {
 
 /// バーの説明に付ける、見積もりと 1 日あたりの重さ
 function load_tip(t) {
-  const l = task_load(t);
+  const l = info(t).load;
   if (!l) return t.kind === "external" ? "" : "\n見積もりなし（太さは仮）";
-  return `\n見積もり ${fmt_hours(l.est)}（太さは見積もりの大きさ）` +
-    (too_heavy(t) ? `\n期間に収まりません（平日 ${l.days} 日 × ${fmt_hours(day_capacity())} を超える）` : "");
+  return `\n見積もり ${fmt_hours(l.estimate_min)}（太さは見積もりの大きさ）` +
+    (info(t).too_heavy ? `\n期間に収まりません（平日 ${l.weekdays} 日 × ${fmt_hours(day_capacity())} を超える）` : "");
 }
 
 // ---------- 太さの凡例と区切りの設定 ----------
 function render_load_legend() {
   const lim = load_limits();
   $("legend_load").replaceChildren(
-    el("span", { class: "legend_load_bar light" }), `〜${fmt_hours(lim.light)}`,
-    el("span", { class: "legend_load_bar medium" }), `〜${fmt_hours(lim.medium)}`,
-    el("span", { class: "legend_load_bar heavy" }), "それ以上");
-  for (const [id, v] of [["load_light", lim.light], ["load_medium", lim.medium]]) {
+    el("span", { class: "legend_load_bar heavy" }), `${fmt_hours(lim.heavy)}〜`,
+    el("span", { class: "legend_load_bar medium" }), `${fmt_hours(lim.medium)}〜`,
+    el("span", { class: "legend_load_bar light" }), "それ未満");
+  for (const [id, v] of [["load_heavy", lim.heavy], ["load_medium", lim.medium]]) {
     if (document.activeElement !== $(id)) $(id).value = fmt_hours(v);
   }
 }
@@ -289,16 +289,16 @@ function setup_load_legend() {
   });
   panel.addEventListener("click", (ev) => ev.stopPropagation());
   document.addEventListener("click", () => { panel.hidden = true; });
-  // 2 つの区切りはまとめて保存する（1 つずつだと、両方を大きくするときに途中で「細い ≥ 普通」になって断られるため）
+  // 2 つの区切りはまとめて保存する（1 つずつだと、両方を小さくするときに途中で「太い ≤ 普通」になって断られるため）
   const save = async () => {
-    const light = parse_effort($("load_light").value);
+    const heavy = parse_effort($("load_heavy").value);
     const medium = parse_effort($("load_medium").value);
-    if (!light || !medium || Number.isNaN(light) || Number.isNaN(medium)) {
+    if (!heavy || !medium || Number.isNaN(heavy) || Number.isNaN(medium)) {
       toast("4h・1.5d・30m のように入れてください", "error");
       return;
     }
     try {
-      await api("PATCH", "/settings", { load_light_max_min: light, load_medium_max_min: medium });
+      await api("PATCH", "/settings", { load_heavy_from_min: heavy, load_medium_from_min: medium });
       panel.hidden = true;
     } catch {
       return; // エラーは api() が知らせる。入れた値は残して直せるようにする
@@ -306,7 +306,7 @@ function setup_load_legend() {
     await reload();
   };
   $("load_save").addEventListener("click", save);
-  for (const id of ["load_light", "load_medium"]) {
+  for (const id of ["load_heavy", "load_medium"]) {
     $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing) save(); });
   }
 }
@@ -339,18 +339,11 @@ function render_gantt_filter() {
 }
 
 // ---------- 期間 ----------
-/// バーにする期間。予定（開始予定日・終了予定日）を優先し、なければ実績（着手日・完了日）で補う
-function span_of(t) {
-  const start = t.planned_start || (t.started_at ? t.started_at.slice(0, 10) : null);
-  const end = t.planned_end || (t.status === "done" && t.completed_at ? t.completed_at.slice(0, 10) : null);
-  return { start, end };
-}
-
-/// 子孫も含めた期間（親の「子の範囲」用）
+/// 子孫も含めた期間（親の「子の範囲」のバーを描く用。絞り込みで隠れた子は含めない）
 function subtree_span(t) {
   let lo = null, hi = null;
   const visit = (x) => {
-    const s = span_of(x);
+    const s = info(x).span;
     for (const d of [s.start, s.end, x.status === "done" ? null : x.next_action_date]) {
       if (!d) continue;
       if (lo === null || d < lo) lo = d;
@@ -423,7 +416,7 @@ function render_gantt() {
   const fine = GANTT_DAY_W >= 8;
   // 詰め込みすぎの期間に入っている日（見出しを赤くする）
   const crowdedDays = new Map();
-  for (const p of overloaded_periods()) {
+  for (const p of state.board.alerts.overloaded_periods) {
     for (let d = p.start; d <= p.end; d = add_days(d, 1)) if (!crowdedDays.has(d)) crowdedDays.set(d, p);
   }
   const days = el("div", { class: "gantt_days scale_" + gantt.scale + (GANTT_DAY_W < 20 ? " narrow" : ""), style: `width:${width}px` });
@@ -503,13 +496,6 @@ function render_gantt() {
 }
 
 // ---------- 進捗の位置とイナズマ線 ----------
-/// 進捗の位置を決める期間：自分の予定（なければ実績）、子を持つ行で自分の期間がなければ子の範囲
-function progress_span(t) {
-  const span = span_of(t);
-  if (span.start && span.end && span.start <= span.end) return span;
-  return children_of(t.id).length ? subtree_span(t) : null;
-}
-
 /// 期間の中の平日（土日は数えない）。平日が 1 日もない期間なら全部の日
 function work_days(span) {
   const all = [];
@@ -518,12 +504,12 @@ function work_days(span) {
   return weekdays.length ? weekdays : all;
 }
 
-/// 進捗の位置と、遅れ・進みの判定。進捗は平日の数で割り振る（例：平日 10 日で 30% なら 3 平日目の終わり）。
-/// 予定どおりの範囲は「今日の前日までの平日をこなした」〜「今日の分もこなした」。それより少なければ遅れ、多ければ進み
+/// 進捗の位置。進捗は平日の数で割り振る（例：平日 10 日で 30% なら 3 平日目の終わり）。
+/// 遅れ・進みの判定はサーバー（info(t).pace）のものを使う
 function progress_geometry(t, span, ctx) {
   const days = work_days(span);
   const n = days.length;
-  const { pct } = task_progress(t);
+  const pct = info(t).progress.percent;
   const k = (pct / 100) * n; // こなした平日の数
   const x_at = (v) => {
     if (v <= 0) return ctx.x_of(days[0]);
@@ -531,11 +517,8 @@ function progress_geometry(t, span, ctx) {
     const i = Math.floor(v);
     return ctx.x_of(days[i]) + (v - i) * GANTT_DAY_W;
   };
-  const before = days.filter((d) => d < ctx.today).length;
-  const upto = before + (days.includes(ctx.today) ? 1 : 0);
-  const eps = 1e-6;
-  const state_ = k < before - eps ? "behind" : k > upto + eps ? "ahead" : "on";
-  return { x: x_at(k), k, n, days, state: state_, x_at };
+  const pace = info(t).pace;
+  return { x: x_at(k), k, n, days, state: pace === "behind" || pace === "ahead" ? pace : "on", x_at };
 }
 
 /// 線表の x（トラックの中の位置）から進捗（10% 刻み）を求める。progress_geometry の逆
@@ -575,7 +558,7 @@ function draw_progress_line(grid, rowsEl, ctx) {
   };
   for (const r of rowsEl.querySelectorAll(".gantt_row[data-task_id]")) {
     const t = state.byId.get(Number(r.dataset.task_id));
-    const span = t && progress_span(t);
+    const span = t && info(t).pace_span;
     const geo = span && progress_geometry(t, span, ctx);
     if (!geo || geo.state === "on") continue;
     const top = r.offsetTop, bottom = r.offsetTop + r.offsetHeight;
@@ -583,7 +566,7 @@ function draw_progress_line(grid, rowsEl, ctx) {
     const x = Math.max(0, Math.min(ctx.width, geo.x));
     const spike = line(`${todayX},${top} ${x},${(top + bottom) / 2} ${todayX},${bottom}`, geo.state);
     const title = svg("title");
-    title.textContent = `${t.title}：${PROGRESS_STATE_LABEL[geo.state]}（進捗 ${task_progress(t).pct}%）`;
+    title.textContent = `${t.title}：${PROGRESS_STATE_LABEL[geo.state]}（進捗 ${info(t).progress.percent}%）`;
     spike.append(title);
     y = bottom;
   }
@@ -594,7 +577,7 @@ function draw_progress_line(grid, rowsEl, ctx) {
 /// バーの下の進捗のつまみ。左右にドラッグして進捗を 10% 刻みで変える（バーの移動・端の丸とは別につかむ）
 function progress_knob(t, span, ctx, bar, fill, barLeft) {
   const geo = progress_geometry(t, span, ctx);
-  const knob = el("span", { class: "progress_knob", title: `進捗 ${task_progress(t).pct}%：左右にドラッグして変える（10% 刻み）` });
+  const knob = el("span", { class: "progress_knob", title: `進捗 ${info(t).progress.percent}%：左右にドラッグして変える（10% 刻み）` });
   const put = (x) => {
     const px = Math.max(0, x - barLeft);
     knob.style.left = `${px}px`;
@@ -608,7 +591,7 @@ function progress_knob(t, span, ctx, bar, fill, barLeft) {
     const track = knob.closest(".gantt_track");
     knob.setPointerCapture(ev.pointerId);
     document.body.classList.add("progress_dragging");
-    let pct = task_progress(t).pct;
+    let pct = info(t).progress.percent;
     const move = (e) => {
       pct = progress_at_x(geo, e.clientX - track.getBoundingClientRect().left, ctx);
       put(geo.x_at((pct / 100) * geo.n));
@@ -675,11 +658,10 @@ function draw_dependency_arrows(grid, rowsEl, ctx) {
   const layer = svg("svg", { class: "dep_layer", width: ctx.width, height: rowsEl.offsetHeight });
   layer.style.left = "var(--gantt_name_w)";
   layer.style.top = `${rowsEl.offsetTop}px`;
-  for (const { pre, post } of all_dependencies()) {
+  for (const { pre, post, broken } of all_dependencies()) {
     if (!rowY.has(pre.id) || !rowY.has(post.id)) continue;
-    const a = dep_dates(pre), b = dep_dates(post);
+    const a = info(pre).dep_dates, b = info(post).dep_dates;
     if (!a.end || !b.start) continue;
-    const broken = dependency_broken(pre, post);
     const x1 = ctx.x_of(a.end) + GANTT_DAY_W;
     // 矢印は必ず後のバーの始まりに向ける。始まりが先のバーの終わりより左なら（同じ日の引き継ぎや、先が完了して
     // 問題でなくなったものも含め）戻る S 字で入る。赤くするのは問題があるとき（broken）だけ
@@ -904,8 +886,8 @@ function gantt_row(r, ctx) {
     track.append(el("span", { class: "mark " + cls, style: `left:${x_of(d) + GANTT_DAY_W / 2 - w / 2}px;width:${w}px`, title }, ch));
   };
 
-  const span = span_of(t);
-  const alerts = task_alerts(t, today);
+  const span = info(t).span;
+  const alerts = info(t).alerts;
   const overdue = alerts.overdue;
   const alertClass = overdue ? " overdue" : alerts.late_start ? " late_start" : "";
   const fromActual = done && !t.planned_end && span.end;
@@ -916,11 +898,11 @@ function gantt_row(r, ctx) {
     done && t.completed_at && !fromActual && `完了 ${short_date(t.completed_at.slice(0, 10))}`,
   ].filter(Boolean).join("\n");
   const hasSpan = Boolean(span.start && span.end && span.start <= span.end);
-  const progress = task_progress(t);
-  const progressTip = done ? "" : `\n進捗 ${progress.pct}%${progress.computed ? "（子の進捗から計算。変えるときは子のバーの下のつまみで）" : t.progress == null ? "（未入力）" : ""}`;
+  const progress = info(t).progress;
+  const progressTip = done ? "" : `\n進捗 ${progress.percent}%${progress.computed ? "（子の進捗から計算。変えるときは子のバーの下のつまみで）" : t.progress == null ? "（未入力）" : ""}`;
   if (hasSpan) {
     const bar = el("div", {
-      class: `bar own ${t.status}` + alertClass + (t.kind === "external" ? " other" : "") + ` load_${load_level(t)}` + (too_heavy(t) ? " too_heavy" : ""),
+      class: `bar own ${t.status}` + alertClass + (t.kind === "external" ? " other" : "") + ` load_${info(t).load_level}` + (info(t).too_heavy ? " too_heavy" : ""),
       title: tip + progressTip + load_tip(t) + (overdue ? "\n終了予定日を過ぎています" : alerts.late_start ? "\n開始予定日を過ぎても未着手です" : "") +
         (done ? "\n完了したので日程は動かせません" : "\nドラッグで移動、端をドラッグで期間を変更"),
     });
@@ -952,7 +934,7 @@ function gantt_row(r, ctx) {
   } else if (span.start) {
     // 終わりが決まっていない：開始から今日まで（未来の開始なら 1 日分）を薄く出す
     const e = !done && today > span.start ? today : span.start;
-    place(el("div", { class: `bar ${t.status} open_end` + alertClass + (t.kind === "external" ? " other" : "") + ` load_${load_level(t)}`, title: tip + "\n終了予定日は未設定" + (alerts.late_start ? "\n開始予定日を過ぎています" : "") }), span.start, e);
+    place(el("div", { class: `bar ${t.status} open_end` + alertClass + (t.kind === "external" ? " other" : "") + ` load_${info(t).load_level}`, title: tip + "\n終了予定日は未設定" + (alerts.late_start ? "\n開始予定日を過ぎています" : "") }), span.start, e);
   }
   if (t.next_action_date && !done) {
     mark("next" + (alerts.next_overdue ? " overdue" : ""), "▶", t.next_action_date,

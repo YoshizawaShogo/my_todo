@@ -5,9 +5,11 @@
 use std::collections::HashMap;
 
 use jiff::ToSpan;
+use rusqlite::Connection;
 use serde::Serialize;
 
-use super::calendar;
+use super::work_service::{self, Settings};
+use super::{ServiceResult, calendar, task_service};
 use crate::model::{Task, TaskKind, TaskStatus};
 
 /// タスクの木を引くための索引
@@ -211,7 +213,7 @@ impl<'a> Tree<'a> {
     }
 
     /// 依存関係で使う日付：始まり（なければ終わり）と終わり（なければ始まり）。日付のない親は子の範囲
-    fn dep_dates(&self, t: &Task) -> Span {
+    pub fn dep_dates(&self, t: &Task) -> Span {
         let mut s = Self::span_of(t);
         if s.start.is_none()
             && s.end.is_none()
@@ -351,7 +353,7 @@ impl<'a> Tree<'a> {
     }
 
     /// 進捗を見る期間：自分の期間、なければ（親なら）子の範囲
-    fn progress_span(&self, t: &Task) -> Option<(String, String)> {
+    pub fn progress_span(&self, t: &Task) -> Option<(String, String)> {
         let s = Self::span_of(t);
         if let (Some(a), Some(b)) = (&s.start, &s.end)
             && a <= b
@@ -561,6 +563,135 @@ impl<'a> Tree<'a> {
     }
 }
 
+/// 線表のバーの太さの段階（見積もりの大きさ）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadLevel {
+    Light,
+    Medium,
+    Heavy,
+    /// 見積もりがない
+    Unknown,
+    /// 他の人の作業（見積もりを求めない）
+    Other,
+}
+
+/// 1 件のタスクについて、画面が表示に使う判定の結果
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskInfo {
+    pub id: i64,
+    /// バーにする期間（予定、なければ実績）
+    pub span: Span,
+    /// 依存関係で使う日付（日付のない親は子の範囲）
+    pub dep_dates: Span,
+    /// 進捗の位置を決める期間（イナズマ線・進捗の塗り）
+    pub pace_span: Option<Span>,
+    /// 見積もり（分）。自分になければ子の合計
+    pub estimate_min: Option<i64>,
+    pub load: Option<Load>,
+    pub load_level: LoadLevel,
+    pub too_heavy: bool,
+    pub needs_estimate: bool,
+    pub progress: Progress,
+    pub pace: Option<Pace>,
+    pub alerts: TaskAlerts,
+}
+
+/// 画面に渡すもの一式。タスクと判定を同じ時点で読むので食い違わない
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Board {
+    pub today: String,
+    pub tasks: Vec<Task>,
+    pub info: Vec<TaskInfo>,
+    pub dependencies: Vec<Dependency>,
+    pub alerts: Alerts,
+    /// 今週の過ぎた平日で、勤務時間を記録していない日
+    pub unrecorded_days: Vec<String>,
+    pub today_list: TodayList,
+}
+
+impl Tree<'_> {
+    /// 太いの下限以上なら太い、普通の下限以上なら普通、それより小さいと細い
+    pub fn load_level(&self, t: &Task, heavy_from: i64, medium_from: i64) -> LoadLevel {
+        if t.kind == TaskKind::External {
+            return LoadLevel::Other;
+        }
+        match self.estimate(t) {
+            None => LoadLevel::Unknown,
+            Some(e) if e >= heavy_from => LoadLevel::Heavy,
+            Some(e) if e >= medium_from => LoadLevel::Medium,
+            Some(_) => LoadLevel::Light,
+        }
+    }
+
+    pub fn info(&self, t: &Task, settings: &Settings, today: &str) -> TaskInfo {
+        TaskInfo {
+            id: t.id,
+            span: Self::span_of(t),
+            dep_dates: self.dep_dates(t),
+            pace_span: self.progress_span(t).map(|(start, end)| Span {
+                start: Some(start),
+                end: Some(end),
+            }),
+            estimate_min: self.estimate(t),
+            load: self.load(t),
+            load_level: self.load_level(
+                t,
+                settings.load_heavy_from_min,
+                settings.load_medium_from_min,
+            ),
+            too_heavy: self.too_heavy(t, settings.minutes_per_day),
+            needs_estimate: self.needs_estimate(t),
+            progress: self.progress(t),
+            pace: self.pace(t, today),
+            alerts: Self::alerts_of(t, today),
+        }
+    }
+}
+
+/// 今週の月曜から昨日までの平日で、勤務時間を記録していない日
+pub fn unrecorded_this_week(conn: &Connection, today: &str) -> ServiceResult<Vec<String>> {
+    let (Some(mon), Some(yesterday)) = (monday_of(today), day_before(today)) else {
+        return Ok(Vec::new());
+    };
+    if yesterday < mon {
+        return Ok(Vec::new());
+    }
+    let recorded: Vec<String> = work_service::list_days(conn, &mon, &yesterday)?
+        .into_iter()
+        .map(|d| d.date)
+        .collect();
+    Ok(unrecorded_weekdays(&mon, &yesterday, &recorded))
+}
+
+/// 画面に渡すもの一式を作る
+pub fn board(conn: &Connection, today: &str) -> ServiceResult<Board> {
+    super::parse_date(today)?;
+    let tasks = task_service::list_tasks(conn)?;
+    let settings = work_service::get_settings(conn)?;
+    let (info, dependencies, alerts, today_list) = {
+        let tree = Tree::new(&tasks);
+        (
+            tasks
+                .iter()
+                .map(|t| tree.info(t, &settings, today))
+                .collect(),
+            tree.dependencies(&tasks),
+            tree.alerts(&tasks, settings.minutes_per_day, today),
+            tree.today_list(&tasks, today),
+        )
+    };
+    Ok(Board {
+        today: today.to_string(),
+        unrecorded_days: unrecorded_this_week(conn, today)?,
+        tasks,
+        info,
+        dependencies,
+        alerts,
+        today_list,
+    })
+}
+
 /// 期間の中の平日で、勤務時間を記録していない日（recorded は記録した日）
 pub fn unrecorded_weekdays(from: &str, to: &str, recorded: &[String]) -> Vec<String> {
     if to < from {
@@ -698,5 +829,13 @@ mod tests {
         assert_eq!(over.len(), 1);
         assert_eq!(over[0].total_min, 1080);
         assert_eq!(over[0].capacity_min, 960);
+
+        // 画面に渡す一式：判定がタスクごとにそろう
+        let b = board(&conn, "2026-12-01").unwrap();
+        assert_eq!(b.info.len(), 2);
+        let ia = b.info.iter().find(|i| i.id == a).unwrap();
+        assert_eq!(ia.load_level, LoadLevel::Heavy); // 480 分 ≥ 太いの下限（既定 480 分）
+        assert_eq!(b.alerts.broken_dependencies.len(), 1);
+        assert_eq!(b.unrecorded_days, ["2026-11-30"]);
     }
 }

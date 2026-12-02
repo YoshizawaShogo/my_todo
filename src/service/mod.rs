@@ -12,14 +12,36 @@ pub mod template_service;
 pub mod undo_service;
 pub mod work_service;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ServiceError {
-    #[error("タスクが見つかりません: {0}")]
     NotFound(i64),
-    #[error("{0}")]
     Invalid(String),
-    #[error("データベースエラー: {0}")]
-    Db(#[from] rusqlite::Error),
+    Db(rusqlite::Error),
+}
+
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServiceError::NotFound(id) => write!(f, "タスクが見つかりません: {id}"),
+            ServiceError::Invalid(m) => write!(f, "{m}"),
+            ServiceError::Db(e) => write!(f, "データベースエラー: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ServiceError::NotFound(_) | ServiceError::Invalid(_) => None,
+            ServiceError::Db(e) => Some(e),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for ServiceError {
+    fn from(e: rusqlite::Error) -> Self {
+        ServiceError::Db(e)
+    }
 }
 
 pub type ServiceResult<T> = Result<T, ServiceError>;
@@ -124,9 +146,9 @@ str_enum! {
         /// Jira で開始日に使う項目（会社ごとの独自の項目。例：customfield_10015）。空なら開始日は同期しない
         JiraStartField => "jira_start_field",
         /// 線表のバーを「細い」にする見積もりの上限（分）
-        LoadLightMaxMin => "load_light_max_min",
+        LoadMediumFromMin => "load_medium_from_min",
         /// 線表のバーを「普通」にする見積もりの上限（分）。これより大きいと「太い」
-        LoadMediumMaxMin => "load_medium_max_min",
+        LoadHeavyFromMin => "load_heavy_from_min",
     }
 }
 

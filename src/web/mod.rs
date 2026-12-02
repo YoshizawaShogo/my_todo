@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use crate::error::{AppError, AppResult};
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -126,7 +126,7 @@ pub async fn serve(
     port: u16,
     open_browser: bool,
     keep_running: bool,
-) -> Result<()> {
+) -> AppResult<()> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let url = format!("http://{addr}/");
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -142,9 +142,12 @@ pub async fn serve(
                 }
                 return Ok(());
             }
-            return Err(e).with_context(|| {
-                format!("{addr} で待ち受けできません（ほかのアプリがポート {port} を使っているかもしれません。--port で別の番号を指定できます）")
-            });
+            return Err(AppError::io(
+                format!(
+                    "{addr} で待ち受けできません（ほかのアプリがポート {port} を使っているかもしれません。--port で別の番号を指定できます）"
+                ),
+                e,
+            ));
         }
     };
     let state = AppState {

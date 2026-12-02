@@ -8,8 +8,6 @@ const alerts = {
   offline: false,
   build: null, // この画面を開いたときのアプリの版
   outdated: false, // アプリが新しくなったのに画面が古いまま
-  unrecorded: [], // 勤務時間を記録していない日（今週の、今日より前の平日）
-  unrecordedKey: null,
   open: false,
   todayOpen: false,
 };
@@ -31,6 +29,8 @@ async function check_connection() {
   try {
     const res = await fetch("/api/about", { cache: "no-store", signal: AbortSignal.timeout(3000) });
     set_offline(!res.ok);
+    // 日付が変わったら読み直す（期限切れなどの判定はサーバーが今日の日付で出すため）
+    if (res.ok && state.board.today && state.board.today !== today_text()) reload();
     if (res.ok) {
       const about = await res.json();
       // 開いたときと版が違えば、画面が古い（アプリを新しくして起動し直した）
@@ -46,48 +46,26 @@ async function check_connection() {
 }
 
 // ---------- 要確認の一覧 ----------
+/// 要確認の一覧。判定はサーバー（/board の alerts）で済んでいるので、id をタスクに直すだけ
 function collect_alerts() {
-  const today = today_text();
-  const groups = { overdue: [], late_start: [], next_overdue: [], broken: [], no_estimate: [], too_heavy: [], overload: [] };
-  for (const t of state.tasks) {
-    if (t.kind === "external") continue;
-    const a = task_alerts(t, today);
-    for (const k of ["overdue", "late_start", "next_overdue"]) if (a[k]) groups[k].push(t);
-    if (needs_estimate(t)) groups.no_estimate.push(t);
-    if (too_heavy(t)) groups.too_heavy.push(t);
-  }
-  groups.overload = overloaded_periods();
-  groups.broken = all_dependencies().filter(({ pre, post }) => dependency_broken(pre, post));
-  return groups;
-}
-
-async function refresh_unrecorded() {
-  const today = today_text();
-  const mon = monday_of(today);
-  const yesterday = add_days(today, -1);
-  const key = `${today}@${reloadCount}`;
-  if (alerts.unrecordedKey === key) return;
-  alerts.unrecordedKey = key;
-  if (yesterday < mon) {
-    alerts.unrecorded = [];
-    render_alerts();
-    return;
-  }
-  const days = await api("GET", `/work_days?from=${mon}&to=${yesterday}`);
-  const recorded = new Set(days.map((d) => d.date));
-  const missing = [];
-  for (let d = mon; d <= yesterday; d = add_days(d, 1)) {
-    const wd = weekday_of(d);
-    if (wd !== 0 && wd !== 6 && !recorded.has(d)) missing.push(d);
-  }
-  alerts.unrecorded = missing;
-  render_alerts();
+  const a = state.board.alerts;
+  const tasks = (ids) => ids.map((id) => state.byId.get(id)).filter(Boolean);
+  return {
+    overdue: tasks(a.overdue),
+    late_start: tasks(a.late_start),
+    next_overdue: tasks(a.next_overdue),
+    broken: a.broken_dependencies.map((d) => ({ pre: state.byId.get(d.pre_id), post: state.byId.get(d.post_id) })).filter((d) => d.pre && d.post),
+    no_estimate: tasks(a.no_estimate),
+    too_heavy: tasks(a.too_heavy),
+    overload: a.overloaded_periods.map((p) => ({ ...p, tasks: tasks(p.task_ids) })),
+    unrecorded: state.board.unrecorded_days,
+  };
 }
 
 function render_alerts() {
   const g = collect_alerts();
   const total = g.overdue.length + g.late_start.length + g.next_overdue.length + g.broken.length +
-    g.no_estimate.length + g.too_heavy.length + g.overload.length + alerts.unrecorded.length;
+    g.no_estimate.length + g.too_heavy.length + g.overload.length + g.unrecorded.length;
   const btn = $("alert_button");
   btn.hidden = total === 0;
   btn.textContent = `⚠ 要確認 ${total}`;
@@ -99,7 +77,7 @@ function render_alerts() {
     g.too_heavy.length && `期間に収まらない ${g.too_heavy.length}`,
     g.overload.length && `詰め込みすぎの期間 ${g.overload.length}`,
     g.no_estimate.length && `見積もりなし ${g.no_estimate.length}`,
-    alerts.unrecorded.length && `工数の記録漏れ ${alerts.unrecorded.length} 日`,
+    g.unrecorded.length && `工数の記録漏れ ${g.unrecorded.length} 日`,
   ].filter(Boolean).join("\n");
   if (total === 0) toggle_alert_panel(false);
   if (alerts.open) draw_alert_panel(g);
@@ -132,10 +110,10 @@ function draw_alert_panel(g) {
     section("開始遅れ", "開始予定日を過ぎても未着手", g.late_start.map((t) => task_item(t, `${short_date(t.planned_start)} 開始予定`))),
     section("次の予定を過ぎた", "", g.next_overdue.map((t) => task_item(t, `▶ ${short_date(t.next_action_date)} ${t.next_action || ""}`))),
     section("順番が逆", "先のタスクが終わる前に、後のタスクを始める予定になっている", g.broken.map(({ pre, post }) =>
-      task_item(post, `「${pre.title}」が ${short_date(dep_dates(pre).end)} まで`))),
+      task_item(post, `「${pre.title}」が ${short_date(info(pre).dep_dates.end)} まで`))),
     section("期間に収まらない", "見積もりが「期間の平日 × 1 日の時間」を超えている", g.too_heavy.map((t) => {
-      const l = task_load(t);
-      return task_item(t, `${fmt_hours(l.est)} を平日 ${l.days} 日で`);
+      const l = info(t).load;
+      return task_item(t, `${fmt_hours(l.estimate_min)} を平日 ${l.weekdays} 日で`);
     })),
     section("詰め込みすぎの期間", "その期間に収めるタスクの残りの見積もりが、平日 × 1 日の時間に入らない", g.overload.map((p) => el("li", {},
       el("button", {
@@ -148,10 +126,10 @@ function draw_alert_panel(g) {
           render_gantt();
         },
       }, el("span", { class: "name" }, `${short_date(p.start)}〜${short_date(p.end)}`),
-        el("span", { class: "note" }, `${fmt_hours(Math.round(p.total))} ／ 入るのは ${fmt_hours(p.cap)}（${p.tasks.length} 件）`))))),
+        el("span", { class: "note" }, `${fmt_hours(p.total_min)} ／ 入るのは ${fmt_hours(p.capacity_min)}（${p.tasks.length} 件）`))))),
     section("見積もりなし", "自分の未完了のタスク（未分類も含む。見積もる癖をつけるため）", g.no_estimate.map((t) => task_item(t,
       t.planned_end ? `〜${short_date(t.planned_end)}` : t.planned_start ? `${short_date(t.planned_start)}〜` : t.is_inbox && t.parent_id === null ? "未分類" : ""))),
-    section("工数の記録漏れ", "今週の過ぎた平日で勤務時間が未記録", alerts.unrecorded.map((d) => el("li", {},
+    section("工数の記録漏れ", "今週の過ぎた平日で勤務時間が未記録", g.unrecorded.map((d) => el("li", {},
       el("button", {
         type: "button",
         onclick: () => {
@@ -168,16 +146,9 @@ function draw_alert_panel(g) {
 /// 今日することの一覧（自分の未完了のタスク）。1 つのタスクは最初に当てはまった欄にだけ出す。
 /// 過ぎてしまったもの（期限切れなど）は「要確認」に出すので、ここには出さない
 function collect_today() {
-  const today = today_text();
-  const groups = { end: [], next: [], start: [], during: [] };
-  for (const t of state.tasks) {
-    if (t.kind === "external" || t.status === "done") continue;
-    if (t.planned_end === today) groups.end.push(t);
-    else if (t.next_action_date === today) groups.next.push(t);
-    else if (t.planned_start === today) groups.start.push(t);
-    else if (t.planned_start && t.planned_end && t.planned_start < today && today < t.planned_end && !children_of(t.id).length) groups.during.push(t);
-  }
-  return groups;
+  const l = state.board.today_list;
+  const tasks = (ids) => ids.map((id) => state.byId.get(id)).filter(Boolean);
+  return { end: tasks(l.end), next: tasks(l.next_action), start: tasks(l.start), during: tasks(l.during) };
 }
 
 function render_today() {
@@ -213,8 +184,8 @@ function draw_today_panel(g) {
       el("ul", {}, ...items))
     : null;
   const progress = (t) => {
-    const p = task_progress(t);
-    return p.pct > 0 || t.progress != null ? ` ${p.pct}%` : "";
+    const pct = info(t).progress.percent;
+    return pct > 0 || t.progress != null ? ` ${pct}%` : "";
   };
   const item = (t, note) => el("li", {},
     el("button", {

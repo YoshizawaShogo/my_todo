@@ -156,7 +156,7 @@ function list_matches(t, f, today) {
 const SORT_COLUMNS = {
   title: (t) => t.title,
   status: (t) => ({ doing: 0, todo: 1, done: 2 })[t.status],
-  progress: (t) => task_progress(t).pct,
+  progress: (t) => info(t).progress.percent,
   planned_start: (t) => t.planned_start,
   planned_end: (t) => t.planned_end,
   next_action_date: (t) => t.next_action_date,
@@ -333,7 +333,7 @@ function list_row(t, today) {
     el("td", { class: "col_check" }, check),
     nameCell,
     el("td", { class: "col_status" }, el("span", { class: "status_badge " + t.status }, STATUS_LABEL[t.status])),
-    el("td", { class: "col_effort", title: task_progress(t).computed ? "子から計算" : "" }, t.status === "done" || t.progress != null || task_progress(t).computed ? `${task_progress(t).pct}%` : ""),
+    el("td", { class: "col_effort", title: info(t).progress.computed ? "子から計算" : "" }, t.status === "done" || t.progress != null || info(t).progress.computed ? `${info(t).progress.percent}%` : ""),
     date_cell(t.planned_start, t, today),
     date_cell(t.planned_end, t, today),
     next,

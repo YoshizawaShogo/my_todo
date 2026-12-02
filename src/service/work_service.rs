@@ -18,18 +18,18 @@ pub struct Settings {
     pub minutes_per_day: i64,
     /// 新しい日の勤務時間の初期値（分）
     pub default_work_min: i64,
-    /// 線表のバーの太さの区切り：これ以下の見積もりは「細い」（分）
-    pub load_light_max_min: i64,
-    /// これ以下は「普通」、より大きいと「太い」（分）
-    pub load_medium_max_min: i64,
+    /// 線表のバーの太さの区切り：見積もりがこれ以上なら「太い」（分）
+    pub load_heavy_from_min: i64,
+    /// これ以上なら「普通」、より小さいと「細い」（分）
+    pub load_medium_from_min: i64,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct SettingsPatch {
     pub minutes_per_day: Option<i64>,
     pub default_work_min: Option<i64>,
-    pub load_light_max_min: Option<i64>,
-    pub load_medium_max_min: Option<i64>,
+    pub load_heavy_from_min: Option<i64>,
+    pub load_medium_from_min: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -121,8 +121,8 @@ pub fn get_settings(conn: &Connection) -> ServiceResult<Settings> {
     Ok(Settings {
         minutes_per_day: setting_i64(conn, SettingKey::MinutesPerDay, 480)?,
         default_work_min: setting_i64(conn, SettingKey::DefaultWorkMin, 480)?,
-        load_light_max_min: setting_i64(conn, SettingKey::LoadLightMaxMin, 120)?,
-        load_medium_max_min: setting_i64(conn, SettingKey::LoadMediumMaxMin, 480)?,
+        load_heavy_from_min: setting_i64(conn, SettingKey::LoadHeavyFromMin, 480)?,
+        load_medium_from_min: setting_i64(conn, SettingKey::LoadMediumFromMin, 120)?,
     })
 }
 
@@ -144,24 +144,24 @@ pub fn update_settings(conn: &Connection, patch: SettingsPatch) -> ServiceResult
         }
         super::set_setting(&tx, SettingKey::DefaultWorkMin, &m.to_string())?;
     }
-    if patch.load_light_max_min.is_some() || patch.load_medium_max_min.is_some() {
+    if patch.load_heavy_from_min.is_some() || patch.load_medium_from_min.is_some() {
         let current = get_settings(&tx)?;
-        let light = patch
-            .load_light_max_min
-            .unwrap_or(current.load_light_max_min);
+        let heavy = patch
+            .load_heavy_from_min
+            .unwrap_or(current.load_heavy_from_min);
         let medium = patch
-            .load_medium_max_min
-            .unwrap_or(current.load_medium_max_min);
-        // 上限は 100 日分（8 時間 × 100）。細い < 普通 でなければならない
-        if !(1..=800 * 60).contains(&light) || !(1..=800 * 60).contains(&medium) || light >= medium
+            .load_medium_from_min
+            .unwrap_or(current.load_medium_from_min);
+        // 上限は 100 日分（8 時間 × 100）。太い > 普通 でなければならない
+        if !(1..=800 * 60).contains(&heavy) || !(1..=800 * 60).contains(&medium) || heavy <= medium
         {
             return Err(ServiceError::Invalid(
-                "太さの区切りは「細い」の上限 < 「普通」の上限にしてください（800 時間まで）"
+                "太さの区切りは「太い」の下限 > 「普通」の下限にしてください（800 時間まで）"
                     .into(),
             ));
         }
-        super::set_setting(&tx, SettingKey::LoadLightMaxMin, &light.to_string())?;
-        super::set_setting(&tx, SettingKey::LoadMediumMaxMin, &medium.to_string())?;
+        super::set_setting(&tx, SettingKey::LoadHeavyFromMin, &heavy.to_string())?;
+        super::set_setting(&tx, SettingKey::LoadMediumFromMin, &medium.to_string())?;
     }
     tx.commit()?;
     get_settings(conn)
@@ -660,15 +660,15 @@ mod tests {
         );
         // 太さの区切り
         let s = get_settings(&conn).unwrap();
-        assert_eq!((s.load_light_max_min, s.load_medium_max_min), (120, 480));
-        let patch = |l: Option<i64>, m: Option<i64>| SettingsPatch {
-            load_light_max_min: l,
-            load_medium_max_min: m,
+        assert_eq!((s.load_heavy_from_min, s.load_medium_from_min), (480, 120));
+        let patch = |h: Option<i64>, m: Option<i64>| SettingsPatch {
+            load_heavy_from_min: h,
+            load_medium_from_min: m,
             ..Default::default()
         };
-        let s = update_settings(&conn, patch(Some(240), Some(960))).unwrap();
-        assert_eq!((s.load_light_max_min, s.load_medium_max_min), (240, 960));
-        assert!(update_settings(&conn, patch(Some(960), None)).is_err());
+        let s = update_settings(&conn, patch(Some(960), Some(240))).unwrap();
+        assert_eq!((s.load_heavy_from_min, s.load_medium_from_min), (960, 240));
+        assert!(update_settings(&conn, patch(Some(240), None)).is_err()); // 太い ≤ 普通
         assert!(update_settings(&conn, patch(None, Some(0))).is_err());
     }
 }

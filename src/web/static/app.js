@@ -9,6 +9,14 @@ const state = {
   children: new Map(), // parent_id / "root" / "inbox" -> [task]（sort_order 順）
   tags: [], // [{name, count}]
   settings: null, // {minutes_per_day, default_work_min}
+  // サーバーの判定（/board）。読み込む前は空
+  board: {
+    today: null, info: [], dependencies: [], unrecorded_days: [],
+    alerts: { overdue: [], late_start: [], next_overdue: [], broken_dependencies: [], no_estimate: [], too_heavy: [], overloaded_periods: [] },
+    today_list: { end: [], next_action: [], start: [], during: [] },
+  },
+  info: new Map(), // id -> 判定の結果
+  broken: new Set(), // 順番が逆の依存関係（"先の id-後の id"）
   selectedId: null, // 詳細パネルに出すタスク（最後にクリックしたもの）
   selected: new Set(), // 選んでいるタスク（Shift・Ctrl＋クリックで複数）
   anchorId: null, // Shift＋クリックの範囲の起点
@@ -80,10 +88,15 @@ function toast(msg, kind = "info") {
 let reloadCount = 0;
 
 async function reload() {
-  const [tasks, tags, settings] = await Promise.all([api("GET", "/tasks"), api("GET", "/tags"), api("GET", "/settings")]);
+  // タスクと判定（期限切れ・遅れ・負荷など）は /board でまとめて受け取る。判定はサーバーだけで行い、画面は表示するだけ
+  const [board, tags, settings] = await Promise.all([api("GET", `/board?today=${today_text()}`), api("GET", "/tags"), api("GET", "/settings")]);
   reloadCount++;
+  const tasks = board.tasks;
   state.settings = settings;
   state.tags = tags;
+  state.board = board;
+  state.info = new Map(board.info.map((i) => [i.id, i]));
+  state.broken = new Set(board.dependencies.filter((d) => d.broken).map((d) => `${d.pre_id}-${d.post_id}`));
   state.tasks = tasks;
   state.byId = new Map(tasks.map((t) => [t.id, t]));
   state.children = new Map();
@@ -93,7 +106,6 @@ async function reload() {
     state.children.get(key).push(t);
   }
   for (const list of state.children.values()) list.sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
-  refresh_unrecorded().catch(() => {});
   if (state.selectedId !== null && !state.byId.has(state.selectedId)) state.selectedId = null;
   state.selected = new Set([...state.selected].filter((id) => state.byId.has(id)));
   prune_tag_filters();
@@ -660,64 +672,23 @@ function fmt(s) {
 
 const STATUS_LABEL = { todo: "未着手", doing: "作業中", done: "完了" };
 
-/// タスクの異常（線表の枠の色と、ヘッダーの「⚠」の一覧で使う）
-/// - overdue：終了予定日を過ぎたのに完了していない
-/// - late_start：開始予定日を過ぎたのに未着手（期限切れのときは期限切れを優先）
-/// - next_overdue：次の予定の日を過ぎた（未完了）
-// ---------- 見積もりと負荷 ----------
-/// 期間の平日の数（両端を含む）。土日だけの期間なら暦日の数
-function weekdays_in(start, end) {
-  let n = 0, all = 0;
-  for (let d = start; d <= end; d = add_days(d, 1)) {
-    all++;
-    const wd = weekday_of(d);
-    if (wd !== 0 && wd !== 6) n++;
-    if (all > 3660) break;
-  }
-  return n || all;
-}
-
-/// タスクの見積もり（分）：自分の見積もり、なければ子の見積もりの合計（子にもなければ null）
-function task_estimate(t) {
-  if (t.estimate_min) return t.estimate_min;
-  let sum = 0, any = false;
-  for (const c of children_of(t.id)) {
-    const e = task_estimate(c);
-    if (e) { sum += e; any = true; }
-  }
-  return any ? sum : null;
-}
-
-/// 子孫のどれかに自分の見積もりがあるか（あれば、負荷は子の方で数える）
-function has_descendant_estimate(t) {
-  return children_of(t.id).some((c) => c.estimate_min || has_descendant_estimate(c));
+// ---------- 判定 ----------
+// 期限切れ・遅れ・負荷・進捗・依存関係の判定は、サーバー（src/service/analysis_service.rs）が /board で返す。
+// 画面では計算せず、ここから読むだけにする（同じ判定を 2 か所に持つと、片方だけ直して食い違うため）
+const NO_INFO = {
+  span: { start: null, end: null }, dep_dates: { start: null, end: null }, pace_span: null,
+  estimate_min: null, load: null, load_level: "unknown", too_heavy: false, needs_estimate: false,
+  progress: { percent: 0, computed: false }, pace: null,
+  alerts: { overdue: false, late_start: false, next_overdue: false },
+};
+/// そのタスクの判定の結果
+function info(t) {
+  return state.info.get(t.id) || NO_INFO;
 }
 
 /// 1 日に使える時間（分）：工数記録の設定の「1D」
 function day_capacity() {
   return minutes_per_day();
-}
-
-/// 負荷：見積もりを期間の平日に均した 1 日あたりの時間。期間がなければ null
-function task_load(t) {
-  const est = task_estimate(t);
-  const { start, end } = span_of(t);
-  const s = start || end, e = end || start;
-  if (!est || !s || !e || s > e) return null;
-  const days = weekdays_in(s, e);
-  return { est, days, perDay: est / days, start: s, end: e };
-}
-
-/// 見積もりが期間に収まらない（平日 × 1D を超える）か
-function too_heavy(t) {
-  const l = task_load(t);
-  return Boolean(l && t.status !== "done" && l.perDay > day_capacity());
-}
-
-/// 見積もりの入っていない自分の未完了タスクか（未分類や日程のないものも含む。子に見積もりがあれば数えない）
-function needs_estimate(t) {
-  if (t.status === "done" || t.kind === "external") return false;
-  return !task_estimate(t);
 }
 
 const STATUS_MARK = { todo: ["○", "未着手"], doing: ["◐", "作業中"], done: ["✅", "完了"] };
@@ -731,7 +702,7 @@ function status_mark(t) {
 /// 詳細パネルの進捗のバー。クリック・ドラッグで 10 % 刻みに決める（子を持つタスク・完了したタスクは表示だけ）
 function render_detail_progress(task) {
   const bar = $("detail_progress");
-  const { pct, computed } = task_progress(task);
+  const { percent: pct, computed } = info(task).progress;
   const fixed = computed || task.status === "done";
   bar.classList.toggle("fixed", fixed);
   bar.classList.toggle("unset", !fixed && task.progress == null);
@@ -803,105 +774,24 @@ function setup_detail_progress() {
 
 /// 見積もりがないことを行に出す札
 function estimate_badge(t) {
-  return needs_estimate(t) ? [el("span", { class: "estimate_badge", title: "見積もりがありません。右の詳細欄の「見積もり」に入れてください" }, "見積もりなし")] : [];
+  return info(t).needs_estimate ? [el("span", { class: "estimate_badge", title: "見積もりがありません。右の詳細欄の「見積もり」に入れてください" }, "見積もりなし")] : [];
 }
 
-/// 詰め込みすぎの期間：その期間の中に期間がまるごと収まるタスクの残りの見積もりの合計が、
-/// 「期間の平日 × 1D」を超えるもの。作業を均等に割らず、各タスクの期間の中ならいつやってもよいと考えたうえで、
-/// どう割り振っても無理なときだけ知らせる。今日から先だけ（始まっているタスクは今日から、残り＝見積もり − 記録した工数）。
-/// 同じ理由で外側の期間も無理になるので、中にほかの無理な期間を含まない、いちばん狭いものだけを返す。
-/// 1 件だけで無理なもの（期間に収まらない）は too_heavy で知らせるので除く
-function overloaded_periods() {
-  const today = today_text();
-  const items = [];
-  for (const t of state.tasks) {
-    if (t.status === "done" || t.kind === "external" || !t.estimate_min || has_descendant_estimate(t)) continue;
-    const l = task_load(t);
-    if (!l || l.end < today) continue;
-    const remaining = Math.max(0, t.estimate_min - (t.actual_min || 0));
-    if (!remaining) continue;
-    items.push({ t, start: l.start > today ? l.start : today, end: l.end, remaining });
-  }
-  const starts = [...new Set(items.map((x) => x.start))].sort();
-  const ends = [...new Set(items.map((x) => x.end))].sort();
-  const bad = [];
-  for (const a of starts) {
-    for (const b of ends) {
-      if (b < a) continue;
-      const inside = items.filter((x) => x.start >= a && x.end <= b);
-      if (inside.length < 2) continue;
-      const total = inside.reduce((n, x) => n + x.remaining, 0);
-      const cap = weekdays_in(a, b) * day_capacity();
-      if (total > cap + 1) bad.push({ start: a, end: b, total, cap, tasks: inside.map((x) => x.t) });
-    }
-  }
-  return bad.filter((p) => !bad.some((q) => q !== p && q.start >= p.start && q.end <= p.end && (q.start > p.start || q.end < p.end)))
-    .sort((p, q) => (p.start < q.start ? -1 : p.start > q.start ? 1 : 0));
-}
-
-/// バーの太さの区切り（分）。線表の凡例の「太さ」から変える（既定は 2h と 8h）
+/// バーの太さの区切り（分）。線表の凡例の「太さ」から変える（既定は 太い 8h 以上・普通 2h 以上）
 function load_limits() {
-  return { light: state.settings?.load_light_max_min ?? 120, medium: state.settings?.load_medium_max_min ?? 480 };
+  return { heavy: state.settings?.load_heavy_from_min ?? 480, medium: state.settings?.load_medium_from_min ?? 120 };
 }
 
-/// バーの太さの段階：見積もりの大きさ（区切りの「細い」以下は細い、「普通」以下は普通、それより大きいと太い）。見積もりがなければ "unknown"
-function load_level(t) {
-  // 他の人の作業は見積もりを求めない（いつまでに終わるかだけを見る）ので、太さは普通・点線にもしない
-  if (t.kind === "external") return "other";
-  const est = task_estimate(t);
-  if (!est) return "unknown";
-  const lim = load_limits();
-  return est <= lim.light ? "light" : est <= lim.medium ? "medium" : "heavy";
-}
-
-// ---------- 進捗 ----------
-/// 進捗（何 % 終わったか。0〜100）。完了は 100。子を持つタスクは子の進捗を見積もりで重み付けした平均
-/// （見積もりのない子があれば均等）。自分で入れていなければ 0。computed は子から計算したか
-function task_progress(t) {
-  if (t.status === "done") return { pct: 100, computed: false };
-  const kids = children_of(t.id);
-  // 未着手は 0%（サーバーでも、未着手で進捗を入れると作業中にし、未着手に戻すと進捗を消す）
-  if (!kids.length) return { pct: t.status === "todo" ? 0 : t.progress ?? 0, computed: false };
-  const ests = kids.map(task_estimate);
-  const weighted = ests.every((e) => e > 0);
-  let sum = 0, total = 0;
-  kids.forEach((c, i) => {
-    const w = weighted ? ests[i] : 1;
-    sum += task_progress(c).pct * w;
-    total += w;
-  });
-  return { pct: Math.round(sum / total), computed: true };
-}
-
-// ---------- 依存関係 ----------
-/// 依存関係で使う日付：始まり（なければ終わり）と終わり（なければ始まり）。親で自分の日付がなければ子の範囲
-function dep_dates(t) {
-  let { start, end } = span_of(t);
-  if (!start && !end) {
-    const sub = subtree_span(t);
-    if (sub) ({ start, end } = sub);
-  }
-  return { start: start || end, end: end || start };
-}
-
-/// 順番が逆（先のタスクが終わる予定より前に、後のタスクを始める予定）になっているか。
-/// どちらかが完了していれば、もう待つものはないので問題にしない
+/// 順番が逆（先のタスクが終わる予定より前に、後のタスクを始める予定）か
 function dependency_broken(pre, post) {
-  if (pre.status === "done" || post.status === "done") return false;
-  const a = dep_dates(pre), b = dep_dates(post);
-  return Boolean(a.end && b.start && b.start < a.end);
+  return state.broken.has(`${pre.id}-${post.id}`);
 }
 
 /// すべての依存関係 [{pre, post}]
 function all_dependencies() {
-  const out = [];
-  for (const post of state.tasks) {
-    for (const preId of post.depends_on || []) {
-      const pre = state.byId.get(preId);
-      if (pre) out.push({ pre, post });
-    }
-  }
-  return out;
+  return state.board.dependencies
+    .map((d) => ({ pre: state.byId.get(d.pre_id), post: state.byId.get(d.post_id), broken: d.broken }))
+    .filter((d) => d.pre && d.post);
 }
 
 async function add_dependency(preId, postId) {
@@ -914,16 +804,6 @@ async function remove_dependency(preId, postId) {
   await api("DELETE", "/dependencies", { pre_id: preId, post_id: postId });
   await reload();
   toast("つながりを外しました（Ctrl+Z で元に戻す）");
-}
-
-function task_alerts(t, today = today_text()) {
-  if (t.status === "done") return { overdue: false, late_start: false, next_overdue: false };
-  const overdue = Boolean(t.planned_end && t.planned_end < today);
-  return {
-    overdue,
-    late_start: !overdue && t.status === "todo" && Boolean(t.planned_start && t.planned_start < today),
-    next_overdue: Boolean(t.next_action_date && t.next_action_date < today),
-  };
 }
 
 // ---------- タブ ----------
@@ -1170,10 +1050,9 @@ function render_dep_pane() {
   pane.hidden = !dep;
   if (!dep) return;
   const { pre, post } = dep;
-  const today = today_text();
   const card = (t, role) => {
-    const { start, end } = span_of(t);
-    const a = task_alerts(t, today);
+    const { start, end } = info(t).span;
+    const a = info(t).alerts;
     const status = t.status === "done"
       ? `完了${t.completed_at ? `（${short_date(t.completed_at.slice(0, 10))}）` : ""}`
       : a.overdue ? "期限切れ" : a.late_start ? "開始遅れ" : t.status === "doing" ? "作業中" : "未着手";
@@ -1185,7 +1064,7 @@ function render_dep_pane() {
       el("div", { class: "dep_dates" }, `${start ? short_date(start) : "—"} 〜 ${end ? short_date(end) : "—"}`),
       el("div", { class: "dep_status" + (a.overdue || a.late_start ? " warn" : "") }, status));
   };
-  const a = dep_dates(pre), b = dep_dates(post);
+  const a = info(pre).dep_dates, b = info(post).dep_dates;
   const relation = pre.status === "done"
     ? ["ok", "先のタスクは完了しています"]
     : dependency_broken(pre, post)
@@ -1435,7 +1314,7 @@ function render_detail() {
   // 場所と、記録した工数（結果）。記録がなければ工数の行は出さない
   const meta = [`場所：${path.length ? path.join(" › ") : task.is_inbox ? "未分類" : "線表の最上位"}`];
   if (actual) {
-    const est = task_estimate(task);
+    const est = info(task).estimate_min;
     meta.push(`記録した工数：${fmt_effort(actual)}${actual !== task.actual_min ? "（子を含む）" : ""}` +
       (est ? `・見積もりの ${Math.round((actual / est) * 100)}%` : ""));
   }
