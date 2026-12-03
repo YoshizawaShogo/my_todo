@@ -36,6 +36,8 @@
     </div>
   </header>
 
+  <div class="peer_errors" id="peer_errors" hidden></div>
+
   <main class="layout">
     <div class="lists">
       <!-- 線表 -->
@@ -53,7 +55,7 @@
               <div class="template_panel" id="template_panel" hidden>
                 <section class="template_part">
                   <h3 class="template_heading">保存する</h3>
-                  <p class="template_hint">線表・未分類で選んだタスク（子も含む）を、テンプレートとして残します</p>
+                  <p class="template_hint">線表・「その他」で選んだタスク（子も含む）を、テンプレートとして残します</p>
                   <button type="button" class="small_button" id="template_save">選んだタスクをテンプレートとして保存</button>
                 </section>
                 <section class="template_part">
@@ -72,7 +74,10 @@
             <input id="gfilter_text" class="filter_text" type="search" placeholder="絞り込み（キーワード）" autocomplete="off">
             <div id="gfilter_tags" class="filter_tags"></div>
             <label class="toggle"><input id="gfilter_hide_done" type="checkbox"> 完了を隠す</label>
-            <label class="toggle" title="他の人の作業を隠す"><input id="gfilter_mine_only" type="checkbox"> 自分の分だけ</label>
+            <span class="people_wrap">
+              <button type="button" class="small_button" id="people_button" title="線表に表示する人を選ぶ・他の人のファイルを足す">表示する人 ▾</button>
+              <div class="load_panel people_panel" id="people_panel" hidden></div>
+            </span>
             <button id="gfilter_clear" class="small_button" type="button" hidden>解除</button>
           </div>
           </div>
@@ -104,8 +109,8 @@
           <div class="gantt_trash" id="gantt_trash" hidden>🗑️ ここに入れると日程を消す</div>
         </section>
         <section class="list_section inbox_section">
-          <h2 class="section_title" id="inbox_header" title="ここに落とすと未分類へ戻す">未分類
-            <button type="button" class="small_button" id="inbox_add" title="未分類に追加（/ キー）">➕ 追加</button>
+          <h2 class="section_title" id="inbox_header" title="ここに落とすと「その他」へ戻す">その他
+            <button type="button" class="small_button" id="inbox_add" title="「その他」に追加（/ キー）">➕ 追加</button>
           </h2>
           <div class="inbox_list" id="inbox_list"></div>
         </section>
@@ -142,6 +147,14 @@
               </span>
         </div>
             <div class="filter_row">
+              <span class="filter_label">人</span>
+              <div class="chip_group" id="lf_people"></div>
+        </div>
+            <div class="filter_row">
+              <span class="filter_label">種類</span>
+              <div class="chip_group" id="lf_categories"></div>
+        </div>
+            <div class="filter_row">
               <span class="filter_label">タグ</span>
               <div class="chip_group" id="lf_tags"></div>
               <select id="lf_tag_mode" title="複数のタグを選んだときの条件">
@@ -151,15 +164,6 @@
               </select>
         </div>
             <div class="filter_row">
-              <span class="filter_label">場所</span>
-              <select id="lf_section">
-                <option value="all">すべて</option>
-                <option value="tasks">タスク</option>
-                <option value="inbox">未分類</option>
-              </select>
-              <select id="lf_parent"></select>
-        </div>
-            <div class="filter_row">
               <span class="filter_label">表示</span>
               <select id="lf_group">
                 <option value="none">グループなし</option>
@@ -167,6 +171,8 @@
                 <option value="status">状態ごと</option>
                 <option value="parent">親ごと</option>
                 <option value="tag">タグごと</option>
+                <option value="category">種類ごと</option>
+                <option value="person">人ごと</option>
               </select>
               <span class="list_count" id="list_count"></span>
               <span class="spacer"></span>
@@ -295,6 +301,16 @@
           </div>
           <div id="jira_draft"></div>
         </section>
+
+        <section class="list_section jira_section">
+          <div class="jira_toolbar">
+            <h2 class="section_title flat">照合（送った工数と Jira を突き合わせる）</h2>
+            <span class="spacer"></span>
+            <button type="button" class="small_button primary" id="jira_reconcile">Jira と照合</button>
+          </div>
+          <p class="empty_hint">このアプリが送った工数の記録と、Jira にある自分の作業記録を突き合わせます（読むだけ）。Jira で消された・直された記録や、送信が途中で失敗したものに気づけます。</p>
+          <div id="jira_reconcile_result"></div>
+        </section>
       </div>
 
       <!-- ヘルプ -->
@@ -320,6 +336,7 @@
         <button id="detail_close" class="icon_button" type="button" title="閉じる">✕</button>
       </div>
       <p class="detail_empty" id="detail_empty">タスクを選ぶと、ここに詳細が出ます</p>
+      <div class="peer_detail" id="peer_detail" hidden></div>
       <div class="detail_body" id="detail_body" hidden>
       <div class="field"><span class="field_label">タイトル</span><input id="detail_title" type="text"></div>
       <p class="locked_note" id="detail_locked" hidden>完了したタスクの名前・日程・見積もり・担当・次の予定・先に終わらせるタスクは変えられません（未完了に戻すと変えられる）</p>
@@ -340,6 +357,11 @@
         <div class="field"><span class="field_label">担当</span><select id="detail_kind" title="他の人の作業は、線表で見た目が変わり、工数記録の候補や要確認に出ない">
             <option value="self">自分</option>
             <option value="external">他の人</option>
+          </select></div>
+        <div class="field"><span class="field_label">種類</span><select id="detail_category" title="改善＝すでにあるものを良くする・直す作業、Q&A＝問い合わせへの対応。詳細タブで種類ごとに絞り込み・実績の合計を見られる（子は親の種類を引き継ぐ）">
+            <option value="task">タスク</option>
+            <option value="improvement">改善</option>
+            <option value="qa">Q&amp;A</option>
           </select></div>
       </div>
       <!-- 見積もりは上に出す（見積もる癖をつけるため） -->
@@ -379,10 +401,10 @@
         <ul class="link_list" id="detail_links"></ul>
         <input id="detail_link_input" type="url" placeholder="URL を貼り付け（名前は自動で付く）" autocomplete="off">
       </div>
-      <div class="field"><span class="field_label">メモ</span><textarea id="detail_note" rows="6"></textarea></div>
+      <div class="field note_field" id="note_field"><span class="note_head"><span class="field_label">メモ</span><button type="button" class="small_button" id="note_expand" title="メモを大きく広げて書く（Esc でも戻る）">広げる</button></span><textarea id="detail_note" rows="6" spellcheck="false"></textarea></div>
       <!-- Jira 課題（と線表では開始・終了予定日）は畳んでおく（詳細タブでは開いて出す） -->
       <details class="detail_more" id="detail_more">
-        <summary>その他<span class="detail_more_summary" id="detail_more_summary"></span></summary>
+        <summary><span id="detail_more_label">日程・Jira 課題</span><span class="detail_more_summary" id="detail_more_summary"></span></summary>
         <div id="detail_dates_more"></div>
         <div class="jira_key_box">
           <div class="field"><span class="field_label">Jira 課題</span><input id="detail_jira_key" type="text" placeholder="例：ABC-123（工数をこの課題に送る）" autocomplete="off"></div>
@@ -413,6 +435,7 @@
   <script src="/clipboard.js"></script>
   <script src="/templates.js"></script>
   <script src="/review.js"></script>
+  <script src="/people.js"></script>
   <script>setup();</script>
 </body>
 </html>

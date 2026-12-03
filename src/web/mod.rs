@@ -27,6 +27,8 @@ pub struct AppState {
     pub port: u16,
     /// 画面が開いているか（画面を閉じたら自動で終わるため）
     pub activity: Arc<Activity>,
+    /// 他の人のファイルを読んだ結果（ファイルの更新日時と大きさが変わるまで使い回す）
+    pub peer_cache: Arc<Mutex<std::collections::HashMap<std::path::PathBuf, api::PeerCache>>>,
 }
 
 /// 画面を閉じてから、この時間だれも（別のタブ・読み直した画面も）つながってこなければ終わる。
@@ -156,6 +158,7 @@ pub async fn serve(
         jira_sending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         port,
         activity: Arc::new(Activity::new()),
+        peer_cache: Arc::default(),
     };
     // 画面を閉じたら終わる（--keep_running のときは終わらない）。Jira に送信中は待つ
     let watch = state.clone();
@@ -310,6 +313,11 @@ const STATIC_FILES: &[(&str, &str, &str)] = &[
         include_str!("static/alerts.js"),
     ),
     ("app.js", "text/javascript", include_str!("static/app.js")),
+    (
+        "people.js",
+        "text/javascript",
+        include_str!("static/people.js"),
+    ),
     (
         "clipboard.js",
         "text/javascript",

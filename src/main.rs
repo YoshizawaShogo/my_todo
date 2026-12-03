@@ -13,6 +13,7 @@ mod jira;
 mod link_title;
 mod mcp;
 mod model;
+mod peer;
 mod service;
 mod web;
 

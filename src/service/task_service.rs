@@ -2,13 +2,14 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{ServiceError, ServiceResult, Tx, now_text};
 use crate::model::{
-    EventKind, MoveTarget, NewTask, Placement, TagCount, Task, TaskEvent, TaskLink, TaskPatch,
-    TaskStatus,
+    EventKind, MoveTarget, NewTask, Placement, TagCount, Task, TaskCategory, TaskEvent, TaskLink,
+    TaskPatch, TaskStatus,
 };
 
 const TASK_COLUMNS: &str = "id, parent_id, title, kind, external_job_id, status, is_inbox, \
      sort_order, planned_start, planned_end, estimate_min, note, created_at, updated_at, completed_at, \
-     started_at, next_action, next_action_date";
+     started_at, next_action, next_action_date, \
+     COALESCE((SELECT category FROM task_category c WHERE c.task_id = task.id), 'task')";
 
 fn row_to_task(row: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -30,6 +31,7 @@ fn row_to_task(row: &Row) -> rusqlite::Result<Task> {
         started_at: row.get(15)?,
         next_action: row.get(16)?,
         next_action_date: row.get(17)?,
+        category: row.get(18)?,
         tags: Vec::new(),
         actual_min: 0,
         jira_key: None,
@@ -172,7 +174,7 @@ pub fn list_events(conn: &Connection, task_id: i64) -> ServiceResult<Vec<TaskEve
     Ok(events)
 }
 
-/// 兄弟の集合。最上位は未分類とタスク一覧に分かれる。
+/// 兄弟の集合。最上位は「その他」とタスク一覧に分かれる。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Siblings {
     Child(i64),
@@ -218,6 +220,23 @@ fn renumber(conn: &Connection, ids: &[i64]) -> ServiceResult<()> {
     let mut stmt = conn.prepare("UPDATE task SET sort_order = ?1 WHERE id = ?2")?;
     for (i, id) in ids.iter().enumerate() {
         stmt.execute(params![i as i64, id])?;
+    }
+    Ok(())
+}
+
+/// 種類を書く（タスクは行を持たない）
+fn set_category(conn: &Connection, id: i64, category: TaskCategory) -> ServiceResult<()> {
+    match category {
+        TaskCategory::Task => {
+            conn.execute("DELETE FROM task_category WHERE task_id = ?1", [id])?;
+        }
+        TaskCategory::Improvement | TaskCategory::Qa => {
+            conn.execute(
+                "INSERT INTO task_category (task_id, category) VALUES (?1, ?2) \
+                 ON CONFLICT(task_id) DO UPDATE SET category = excluded.category",
+                params![id, category],
+            )?;
+        }
     }
     Ok(())
 }
@@ -445,6 +464,10 @@ pub fn create_task(conn: &Connection, input: NewTask) -> ServiceResult<Task> {
     )?;
     let id = tx.last_insert_rowid();
     record_event(&tx, id, &now, EventKind::Created, None, Some(&title))?;
+    // 子は親の種類を引き継ぐ（Q&A の下に作った作業は、最初から Q&A）
+    if let Some(p) = input.parent_id {
+        set_category(&tx, id, get_task(&tx, p)?.category)?;
+    }
     tx.commit()?;
     get_task(conn, id)
 }
@@ -503,6 +526,7 @@ pub fn update_task(conn: &Connection, id: i64, patch: TaskPatch) -> ServiceResul
         progress = None;
     }
     let kind = patch.kind.unwrap_or(current.kind);
+    let category = patch.category.unwrap_or(current.category);
     // 完了日時：状態が変わらなければそのまま、完了にしたら今、完了以外にしたら消す
     let completed_at = if status == current.status {
         current.completed_at.clone()
@@ -584,6 +608,17 @@ pub fn update_task(conn: &Connection, id: i64, patch: TaskPatch) -> ServiceResul
             kind
         ],
     )?;
+    if category != current.category {
+        set_category(&tx, id, category)?;
+        record_event(
+            &tx,
+            id,
+            &now,
+            EventKind::Category,
+            Some(current.category.as_str()),
+            Some(category.as_str()),
+        )?;
+    }
     if kind != current.kind {
         record_event(
             &tx,
@@ -805,6 +840,7 @@ fn copy_subtree(conn: &Connection, id: i64, parent_id: Option<i64>) -> ServiceRe
             next_action_date: Some(t.next_action_date.clone()),
             tags: Some(t.tags.clone()),
             estimate_min: Some(t.estimate_min),
+            category: Some(t.category),
             ..Default::default()
         },
     )?;
@@ -1222,6 +1258,60 @@ mod tests {
         assert!(update_task(&conn, a.id, p(r#"{"progress":80}"#)).is_err());
     }
 
+    /// 種類：既定はタスク。子は親の種類を引き継ぎ、変更は履歴に残り、元に戻せる。複製でも引き継ぐ
+    #[test]
+    fn category_defaults_inherits_and_undoes() {
+        use crate::model::TaskCategory;
+        use crate::service::undo_service;
+        let conn = db::open_in_memory().unwrap();
+        let a = add(&conn, "問い合わせ", None);
+        assert_eq!(a.category, TaskCategory::Task);
+        let set = |c| TaskPatch {
+            category: Some(c),
+            ..Default::default()
+        };
+        undo_service::record(&conn, "種類", |c| {
+            update_task(c, a.id, set(TaskCategory::Qa))
+        })
+        .unwrap();
+        let child = add(&conn, "原因を調べる", Some(a.id));
+        assert_eq!(child.category, TaskCategory::Qa);
+        assert!(
+            list_events(&conn, a.id)
+                .unwrap()
+                .iter()
+                .any(|e| e.kind == EventKind::Category)
+        );
+        let copies = copy_tasks(
+            &conn,
+            &[a.id],
+            Placement::Into {
+                parent_id: None,
+                inbox: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(copies[0].category, TaskCategory::Qa);
+        // タスクに戻すと行は消え、一覧でもタスクになる
+        update_task(&conn, child.id, set(TaskCategory::Task)).unwrap();
+        let listed = list_tasks(&conn).unwrap();
+        assert_eq!(
+            listed.iter().find(|t| t.id == child.id).unwrap().category,
+            TaskCategory::Task
+        );
+        assert_eq!(
+            listed.iter().find(|t| t.id == a.id).unwrap().category,
+            TaskCategory::Qa
+        );
+        // 元に戻す（「種類」の操作まで戻ると、a はタスクに戻る）
+        while let Some(label) = undo_service::undo(&conn).unwrap() {
+            if label == "種類" {
+                break;
+            }
+        }
+        assert_eq!(get_task(&conn, a.id).unwrap().category, TaskCategory::Task);
+    }
+
     #[test]
     fn kind_can_be_changed_and_is_recorded() {
         let conn = db::open_in_memory().unwrap();
@@ -1622,7 +1712,7 @@ mod tests {
         move_tasks(&conn, &[c, x], Placement::Before { ref_id: a }).unwrap();
         assert_eq!(titles(Siblings::Child(p)), ["c", "x", "a", "b"]);
 
-        // a, b を未分類の末尾へ
+        // a, b を「その他」の末尾へ
         move_tasks(
             &conn,
             &[a, b],

@@ -89,7 +89,7 @@ pub struct Myself {
     pub display_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct IssueInfo {
     pub key: String,
     pub summary: String,
@@ -97,6 +97,40 @@ pub struct IssueInfo {
     /// 担当者のユーザー名（いなければ None）。自分の課題かどうかの判定に使う
     #[serde(skip)]
     pub assignee: Option<String>,
+    // 以下は検索のときだけ読む（乗り換えのための取り込みで使う）
+    /// 状態の大きな区分（未着手・作業中・完了。Jira の状態の名前は会社ごとに違うので、区分で見る）
+    pub status_category: Option<StatusCategory>,
+    /// 親の課題（サブタスクの親）
+    pub parent: Option<String>,
+    /// 期日（YYYY-MM-DD）
+    pub due: Option<String>,
+    /// 開始日（開始日の項目を設定しているときだけ）
+    pub start: Option<String>,
+    /// 初期見積もり（分）
+    pub estimate_min: Option<i64>,
+}
+
+/// Jira の状態の区分（statusCategory.key）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusCategory {
+    /// new：未着手
+    New,
+    /// indeterminate：作業中
+    Indeterminate,
+    /// done：完了
+    Done,
+}
+
+impl StatusCategory {
+    fn parse(key: &str) -> Option<Self> {
+        match key {
+            "new" => Some(StatusCategory::New),
+            "indeterminate" => Some(StatusCategory::Indeterminate),
+            "done" => Some(StatusCategory::Done),
+            _ => None,
+        }
+    }
 }
 
 /// 同期する項目の値（日付は YYYY-MM-DD、見積もりは分）
@@ -126,8 +160,13 @@ pub struct FieldUpdate {
 pub trait JiraApi {
     async fn myself(&self) -> Result<Myself, String>;
     async fn issue(&self, key: &str) -> Result<IssueInfo, String>;
-    /// JQL で課題を探す（最大 max 件）
-    async fn search(&self, jql: &str, max: usize) -> Result<Vec<IssueInfo>, String>;
+    /// JQL で課題を探す（最大 max 件）。start_field は開始日に使う項目（なければ開始日は読まない）
+    async fn search(
+        &self,
+        jql: &str,
+        max: usize,
+        start_field: Option<&str>,
+    ) -> Result<Vec<IssueInfo>, String>;
     /// 作った worklog の id を返す
     async fn add_worklog(&self, key: &str, work_date: &str, minutes: i64)
     -> Result<String, String>;
@@ -139,6 +178,8 @@ pub trait JiraApi {
         minutes: i64,
     ) -> Result<(), String>;
     async fn delete_worklog(&self, key: &str, id: &str) -> Result<(), String>;
+    /// 課題にある、author が記録した作業記録の一覧（照合に使う）
+    async fn my_worklogs(&self, key: &str, author: &str) -> Result<Vec<MyWorklog>, String>;
     /// 期日・開始日・初期見積もりを読む。start_field は開始日に使う項目（なければ開始日は読まない）
     async fn issue_fields(
         &self,
@@ -333,10 +374,15 @@ impl<J: JiraApi> JiraApi for MineOnly<J> {
         }
         Ok(info)
     }
-    async fn search(&self, jql: &str, max: usize) -> Result<Vec<IssueInfo>, String> {
+    async fn search(
+        &self,
+        jql: &str,
+        max: usize,
+        start_field: Option<&str>,
+    ) -> Result<Vec<IssueInfo>, String> {
         let me = self.me().await?;
         // JQL で絞ったうえで、返ってきたものも担当者で確かめる（念のため二重に）
-        let list = self.inner.search(&mine_jql(jql), max).await?;
+        let list = self.inner.search(&mine_jql(jql), max, start_field).await?;
         Ok(list
             .into_iter()
             .filter(|i| Self::is_me(&me, &i.assignee))
@@ -398,6 +444,14 @@ impl<J: JiraApi> JiraApi for MineOnly<J> {
             .find_worklog(key, author, work_date, minutes)
             .await
     }
+    async fn my_worklogs(&self, key: &str, author: &str) -> Result<Vec<MyWorklog>, String> {
+        self.ensure_mine(key).await?;
+        // 自分の記録だけを読む（ほかの人の記録の中身は扱わない）
+        if author != self.me().await? {
+            return Err("自分以外の作業記録は読みません".into());
+        }
+        self.inner.my_worklogs(key, author).await
+    }
 }
 
 /// worklog の started。その日の 9:00（このPCの時差）を Jira の形式で
@@ -434,6 +488,7 @@ impl JiraApi for DataCenterClient {
             summary: v["fields"]["summary"].as_str().unwrap_or("").into(),
             status: v["fields"]["status"]["name"].as_str().unwrap_or("").into(),
             assignee: v["fields"]["assignee"]["name"].as_str().map(String::from),
+            ..Default::default()
         })
     }
 
@@ -498,13 +553,24 @@ impl JiraApi for DataCenterClient {
         .map(|_| ())
     }
 
-    async fn search(&self, jql: &str, max: usize) -> Result<Vec<IssueInfo>, String> {
+    async fn search(
+        &self,
+        jql: &str,
+        max: usize,
+        start_field: Option<&str>,
+    ) -> Result<Vec<IssueInfo>, String> {
         let max = max.to_string();
+        let mut fields = "summary,status,assignee,parent,duedate,timeoriginalestimate".to_string();
+        if let Some(sf) = start_field {
+            fields.push(',');
+            fields.push_str(sf);
+        }
         let req = self.http.get(self.url("search")).query(&[
             ("jql", jql),
-            ("fields", "summary,status,assignee"),
+            ("fields", fields.as_str()),
             ("maxResults", max.as_str()),
         ]);
+        let date = |x: &Value| x.as_str().and_then(|s| s.get(..10)).map(String::from);
         let v = self.send(req, "課題の検索").await?;
         Ok(v["issues"]
             .as_array()
@@ -515,6 +581,13 @@ impl JiraApi for DataCenterClient {
                         summary: i["fields"]["summary"].as_str().unwrap_or("").into(),
                         status: i["fields"]["status"]["name"].as_str().unwrap_or("").into(),
                         assignee: i["fields"]["assignee"]["name"].as_str().map(String::from),
+                        status_category: i["fields"]["status"]["statusCategory"]["key"]
+                            .as_str()
+                            .and_then(StatusCategory::parse),
+                        parent: i["fields"]["parent"]["key"].as_str().map(String::from),
+                        due: date(&i["fields"]["duedate"]),
+                        start: start_field.and_then(|sf| date(&i["fields"][sf])),
+                        estimate_min: i["fields"]["timeoriginalestimate"].as_i64().map(|s| s / 60),
                     })
                     .collect()
             })
@@ -594,6 +667,175 @@ impl JiraApi for DataCenterClient {
         .await
         .map(|_| ())
     }
+
+    async fn my_worklogs(&self, key: &str, author: &str) -> Result<Vec<MyWorklog>, String> {
+        let v = self
+            .send(
+                self.http.get(self.url(&format!("issue/{key}/worklog"))),
+                key,
+            )
+            .await?;
+        Ok(v["worklogs"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter(|w| w["author"]["name"].as_str() == Some(author))
+                    .filter_map(|w| {
+                        Some(MyWorklog {
+                            id: w["id"].as_str()?.to_string(),
+                            work_date: w["started"].as_str()?.get(..10)?.to_string(),
+                            minutes: w["timeSpentSeconds"].as_i64()? / 60,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+}
+
+// ---------- 照合 ----------
+/// Jira にある自分の作業記録
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MyWorklog {
+    pub id: String,
+    pub work_date: String,
+    pub minutes: i64,
+}
+
+/// 照合で見つかったこと
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    /// 送った記録があるのに、Jira にない（Jira で消された）
+    Missing,
+    /// Jira の時間が送った時間と違う（Jira で直された）
+    Changed,
+    /// このアプリが送っていない自分の記録（乗り換え前・Jira で直接記録した分）。知らせるだけ
+    Outside,
+    /// 課題を読めない（担当が自分でなくなった・消された・つながらない）
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+pub struct WorklogCheck {
+    pub kind: CheckKind,
+    pub issue_key: String,
+    pub work_date: String,
+    pub sent_minutes: Option<i64>,
+    pub jira_minutes: Option<i64>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reconcile {
+    /// 確かめた課題の数
+    pub issues: usize,
+    /// 送った記録と Jira が一致した数
+    pub matched: usize,
+    /// 食い違い（Missing・Changed・Unreadable）と、知らせるだけのもの（Outside）
+    pub checks: Vec<WorklogCheck>,
+}
+
+/// 送った記録と、Jira にある自分の作業記録を突き合わせる（読むだけ。Jira にも手元にも書かない）
+pub async fn reconcile<J: JiraApi>(api: &J, conn: &Mutex<Connection>) -> Result<Reconcile, String> {
+    let records = {
+        let c = conn.lock().unwrap_or_else(|e| e.into_inner());
+        jira_service::sent_records(&c).map_err(|e| e.to_string())?
+    };
+    let mut keys: Vec<String> = records.iter().map(|r| r.1.clone()).collect();
+    keys.dedup();
+    if keys.is_empty() {
+        return Ok(Reconcile {
+            issues: 0,
+            matched: 0,
+            checks: Vec::new(),
+        });
+    }
+    let me = api.myself().await?.name;
+    let mut checks = Vec::new();
+    let mut matched = 0;
+    for key in &keys {
+        let mine: Vec<_> = records.iter().filter(|r| &r.1 == key).collect();
+        let logs = match api.my_worklogs(key, &me).await {
+            Ok(l) => l,
+            Err(e) => {
+                checks.push(WorklogCheck {
+                    kind: CheckKind::Unreadable,
+                    issue_key: key.clone(),
+                    work_date: String::new(),
+                    sent_minutes: None,
+                    jira_minutes: None,
+                    message: Some(e),
+                });
+                continue;
+            }
+        };
+        for (date, _, minutes, id) in &mine {
+            match logs.iter().find(|w| &w.id == id) {
+                None => checks.push(WorklogCheck {
+                    kind: CheckKind::Missing,
+                    issue_key: key.clone(),
+                    work_date: date.clone(),
+                    sent_minutes: Some(*minutes),
+                    jira_minutes: None,
+                    message: None,
+                }),
+                Some(w) if w.minutes != *minutes => checks.push(WorklogCheck {
+                    kind: CheckKind::Changed,
+                    issue_key: key.clone(),
+                    work_date: date.clone(),
+                    sent_minutes: Some(*minutes),
+                    jira_minutes: Some(w.minutes),
+                    message: None,
+                }),
+                Some(_) => matched += 1,
+            }
+        }
+        for w in logs.iter().filter(|w| !mine.iter().any(|r| r.3 == w.id)) {
+            checks.push(WorklogCheck {
+                kind: CheckKind::Outside,
+                issue_key: key.clone(),
+                work_date: w.work_date.clone(),
+                sent_minutes: None,
+                jira_minutes: Some(w.minutes),
+                message: None,
+            });
+        }
+    }
+    Ok(Reconcile {
+        issues: keys.len(),
+        matched,
+        checks,
+    })
+}
+
+/// 照合の食い違いに合わせて、送った記録を直す（Jira には書かない）。消されたものは記録を消し、
+/// 時間が違うものは記録を Jira の値にする。すると送信の下書きに手元の値との違いが出て、確かめてから送り直せる。
+/// 確認したあとに照合の結果が変わっていたら何もしない
+pub async fn fix_records<J: JiraApi>(
+    api: &J,
+    conn: &Mutex<Connection>,
+    expected: &[WorklogCheck],
+) -> Result<usize, String> {
+    let now = reconcile(api, conn).await?;
+    let fixable = |c: &&WorklogCheck| matches!(c.kind, CheckKind::Missing | CheckKind::Changed);
+    let current: Vec<&WorklogCheck> = now.checks.iter().filter(fixable).collect();
+    let wanted: Vec<&WorklogCheck> = expected.iter().filter(fixable).collect();
+    if current != wanted {
+        return Err(RECONCILE_CHANGED.into());
+    }
+    let c = conn.lock().unwrap_or_else(|e| e.into_inner());
+    for x in &current {
+        match (x.kind, x.jira_minutes) {
+            (CheckKind::Missing, _) => jira_service::forget_sent(&c, &x.work_date, &x.issue_key),
+            (CheckKind::Changed, Some(m)) => {
+                jira_service::correct_sent_minutes(&c, &x.work_date, &x.issue_key, m)
+            }
+            (CheckKind::Changed, None) | (CheckKind::Outside | CheckKind::Unreadable, _) => Ok(()),
+        }
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(current.len())
 }
 
 // ---------- 送信 ----------
@@ -932,6 +1174,9 @@ pub async fn pull_fields<J: JiraApi>(
 }
 
 pub const CHANGED_SINCE_CONFIRM: &str = "確認したあとに送る内容が変わりました（AI などで工数が変わった可能性があります）。内容を確認し直してから送ってください";
+/// 照合を確かめたあとに、Jira か送った記録が変わっていた
+pub const RECONCILE_CHANGED: &str =
+    "確かめたあとに照合の結果が変わりました。もう一度照合してから直してください";
 
 /// 作業記録を作る。前回の送信で作れていたのに応答が届かなかったもの（同じ記録がすでにある）は、作らずにその id を使う
 async fn create_once<J: JiraApi>(
@@ -1005,9 +1250,15 @@ mod tests {
                 summary: "s".into(),
                 status: "Open".into(),
                 assignee: self.assignee(key),
+                ..Default::default()
             })
         }
-        async fn search(&self, jql: &str, _max: usize) -> Result<Vec<IssueInfo>, String> {
+        async fn search(
+            &self,
+            jql: &str,
+            _max: usize,
+            _sf: Option<&str>,
+        ) -> Result<Vec<IssueInfo>, String> {
             *self.last_jql.borrow_mut() = jql.into();
             // 本物の Jira が JQL を無視して他人の課題も返したとしても、制限で落ちることを確かめる
             Ok(["ABC-1", "XYZ-9"]
@@ -1017,6 +1268,7 @@ mod tests {
                     summary: "s".into(),
                     status: "Open".into(),
                     assignee: self.assignee(k),
+                    ..Default::default()
                 })
                 .collect())
         }
@@ -1077,6 +1329,72 @@ mod tests {
                 .find(|(k, date, min, _)| k == key && date == d && *min == m)
                 .map(|(_, _, _, id)| id.clone()))
         }
+        async fn my_worklogs(&self, key: &str, author: &str) -> Result<Vec<MyWorklog>, String> {
+            assert_eq!(author, "me");
+            Ok(self
+                .existing
+                .iter()
+                .filter(|(k, ..)| k == key)
+                .map(|(_, d, m, id)| MyWorklog {
+                    id: id.clone(),
+                    work_date: d.clone(),
+                    minutes: *m,
+                })
+                .collect())
+        }
+    }
+
+    /// 照合：消された・直された・アプリ外の記録・読めない課題を見つけ、直すと記録が Jira に合う
+    #[test]
+    fn reconcile_finds_and_fixes_differences() {
+        let conn = Mutex::new(db::open_in_memory().unwrap());
+        {
+            let c = conn.lock().unwrap();
+            jira_service::record_sent(&c, "2026-11-16", "ABC-1", "w1", 60).unwrap();
+            jira_service::record_sent(&c, "2026-11-17", "ABC-1", "w2", 120).unwrap();
+            jira_service::record_sent(&c, "2026-11-18", "ABC-1", "w3", 30).unwrap();
+            jira_service::record_sent(&c, "2026-11-16", "XYZ-9", "w9", 60).unwrap();
+        }
+        let jira = MineOnly::new(FakeJira {
+            // w1 は一致、w2 は 90 分に直された、w3 は消された、w0 はアプリ外
+            existing: vec![
+                ("ABC-1".into(), "2026-11-16".into(), 60, "w1".into()),
+                ("ABC-1".into(), "2026-11-17".into(), 90, "w2".into()),
+                ("ABC-1".into(), "2026-11-10".into(), 45, "w0".into()),
+            ],
+            others: vec!["XYZ-9".into()],
+            ..Default::default()
+        });
+        let r = block(reconcile(&jira, &conn)).unwrap();
+        assert_eq!((r.issues, r.matched), (2, 1));
+        let kinds: Vec<_> = r
+            .checks
+            .iter()
+            .map(|c| (c.kind, c.issue_key.as_str(), c.work_date.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (CheckKind::Changed, "ABC-1", "2026-11-17"),
+                (CheckKind::Missing, "ABC-1", "2026-11-18"),
+                (CheckKind::Outside, "ABC-1", "2026-11-10"),
+                (CheckKind::Unreadable, "XYZ-9", ""),
+            ]
+        );
+        // 確かめた内容と違うものを渡すと何もしない
+        assert!(block(fix_records(&jira, &conn, &[])).is_err());
+        assert_eq!(block(fix_records(&jira, &conn, &r.checks)).unwrap(), 2);
+        let rows = jira_service::sent_records(&conn.lock().unwrap()).unwrap();
+        assert!(rows.contains(&("2026-11-17".into(), "ABC-1".into(), 90, "w2".into())));
+        assert!(!rows.iter().any(|r| r.3 == "w3"));
+        // 直したあとは食い違いがない（アプリ外と読めない課題は残る）
+        let again = block(reconcile(&jira, &conn)).unwrap();
+        assert!(
+            again
+                .checks
+                .iter()
+                .all(|c| matches!(c.kind, CheckKind::Outside | CheckKind::Unreadable))
+        );
     }
 
     /// 画面と同じく、いまの下書きを確認した内容として送る
@@ -1295,7 +1613,7 @@ mod tests {
             others: vec!["XYZ-9".into()],
             ..Default::default()
         });
-        let r = block(jira.search("project = ABC ORDER BY updated DESC", 50)).unwrap();
+        let r = block(jira.search("project = ABC ORDER BY updated DESC", 50, None)).unwrap();
         assert_eq!(
             r.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(),
             ["ABC-1"]

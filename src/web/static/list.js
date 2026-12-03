@@ -12,8 +12,7 @@ const LIST_DEFAULT = {
   tags: [],
   tagMode: "any", // any / all / none
   untagged: false,
-  section: "all", // all / tasks / inbox
-  parentId: null,
+  categories: [], // 種類（空ならすべて）
   group: "date",
   sortKey: "date",
   sortDir: "asc",
@@ -131,11 +130,7 @@ function list_matches(t, f, today) {
   if (f.statuses.length && !f.statuses.includes(t.status)) return false;
   const doingBypass = f.doingAlways && t.status === "doing";
   if (!doingBypass && !match_date(t, f, today)) return false;
-  if (f.section !== "all") {
-    const inbox = root_of(t).is_inbox;
-    if ((f.section === "inbox") !== inbox) return false;
-  }
-  if (f.parentId !== null && (t.id === f.parentId || !is_self_or_descendant(f.parentId, t.id))) return false;
+  if (f.categories.length && !f.categories.includes(t.category)) return false;
   const tags = inherited_tags(t);
   if (f.untagged && tags.length) return false;
   if (f.tags.length) {
@@ -182,8 +177,11 @@ function group_keys(t, f, today) {
   switch (f.group) {
     case "date": return [rep_date(t, f, today) ?? ""];
     case "status": return [t.status];
-    case "parent": return [t.parent_id === null ? "" : String(t.parent_id)];
+    // 他の人のタスクは番号が自分のものと重なるので、相手のファイルの場所を前に付けて分ける
+    case "parent": return [t.parent_id === null ? (t.peer ? `${t.peer}#` : "") : `${t.peer ?? ""}#${t.parent_id}`];
+    case "person": return [t.peer ?? ""];
     case "tag": return t.tags.length ? t.tags : [""];
+    case "category": return [t.category];
     default: return ["all"];
   }
 }
@@ -197,11 +195,17 @@ function group_label(key, f, today) {
     }
     case "status": return STATUS_LABEL[key];
     case "parent": {
-      if (!key) return "（最上位）";
-      const p = state.byId.get(Number(key));
-      return p ? [...path_titles(p), p.title].join(" › ") : "";
+      const i = key.lastIndexOf("#");
+      const path = i < 0 ? "" : key.slice(0, i);
+      const id = i < 0 ? "" : key.slice(i + 1);
+      const who = path ? `${peer_name(path)}：` : "";
+      if (!id) return who + "（最上位）";
+      const p = path ? peer_ctx(path)?.byId.get(Number(id)) : state.byId.get(Number(id));
+      return p ? who + [...path_titles(p), p.title].join(" › ") : "";
     }
+    case "person": return key ? peer_name(key) : "自分";
     case "tag": return key || "タグなし";
+    case "category": return CATEGORY_LABEL[key] ?? key;
     default: return "";
   }
 }
@@ -212,7 +216,8 @@ function render_list() {
   const today = today_text();
   render_list_controls(f);
 
-  const rows = state.tasks.filter((t) => list_matches(t, f, today));
+  // 自分のタスクと、表示している他の人のタスク（読むだけ）を並べる。どちらも「人」の条件（表示する人）に従う
+  const rows = [...state.tasks.filter((t) => !people_hides(t)), ...shown_peer_tasks()].filter((t) => list_matches(t, f, today));
   const dir = f.sortDir === "desc" ? -1 : 1;
   rows.sort((a, b) => {
     const va = sort_value(a, f, today), vb = sort_value(b, f, today);
@@ -233,8 +238,14 @@ function render_list() {
   let keys = [...groups.keys()];
   if (f.group === "date") {
     keys.sort((a, b) => (a === "" ? 1 : b === "" ? -1 : (f.sortKey === "date" || f.sortKey === f.dateField ? dir : 1) * a.localeCompare(b)));
+  } else if (f.group === "category") {
+    const order = Object.keys(CATEGORY_LABEL);
+    keys.sort((a, b) => order.indexOf(a) - order.indexOf(b));
   } else if (f.group === "status") {
     keys.sort((a, b) => SORT_COLUMNS.status({ status: a }) - SORT_COLUMNS.status({ status: b }));
+  } else if (f.group === "person") {
+    const order = ["", ...people.list.map((p) => p.path)];
+    keys.sort((a, b) => order.indexOf(a) - order.indexOf(b));
   } else if (f.group === "tag" || f.group === "parent") {
     keys.sort((a, b) => (a === "" ? 1 : b === "" ? -1 : group_label(a, f, today).localeCompare(group_label(b, f, today), "ja")));
   }
@@ -258,12 +269,19 @@ function render_list() {
   for (const k of keys) {
     if (f.group !== "none") {
       body.append(el("tr", { class: "group_row" }, el("td", { colspan: 10 },
-        group_label(k, f, today), el("span", { class: "count" }, String(groups.get(k).length)))));
+        group_label(k, f, today), el("span", { class: "count" }, String(groups.get(k).length)),
+        group_actual(groups.get(k)))));
     }
     for (const t of groups.get(k)) body.append(list_row(t, today));
   }
   const table = el("table", { class: "list_table" }, el("thead", {}, head), body);
   $("list_table").replaceChildren(table);
+}
+
+/// まとまりの実績の合計（各行に直接付けた工数を足す。子の行も並んでいれば二重に数えない）
+function group_actual(rows) {
+  const min = rows.reduce((n, t) => n + (t.actual_min || 0), 0);
+  return min ? el("span", { class: "group_actual", title: "このまとまりのタスクに記録した工数の合計" }, `実績 ${fmt_hours(min)}`) : "";
 }
 
 function sort_header(label, key, cls) {
@@ -295,6 +313,7 @@ function effort_cell(t) {
 }
 
 function list_row(t, today) {
+  if (t.peer) return peer_list_row(t, today);
   const done = t.status === "done";
   const row = el("tr", {
     class: "list_row" + (done ? " done" : "") + (is_selected(t.id) ? " selected" : ""),
@@ -311,10 +330,11 @@ function list_row(t, today) {
   }, t.title);
   const nameCell = el("td", { class: "col_title" },
     el("div", { class: "title_line" }, title,
+      ...category_badge(t),
       ...estimate_badge(t),
       ...link_mark(t),
       ...tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); })),
-    el("div", { class: "crumb" }, path.length ? path.join(" › ") : t.is_inbox ? "未分類" : ""));
+    el("div", { class: "crumb" }, path.length ? path.join(" › ") : t.is_inbox ? "その他" : ""));
 
   let diff = null;
   if (done && t.planned_end && t.completed_at) {
@@ -346,7 +366,7 @@ function list_row(t, today) {
 
 // ---------- 条件の入力欄 ----------
 function same_filter(a, b) {
-  const pick = (f) => JSON.stringify({ ...f, text: "", tags: [], untagged: false, section: "all", parentId: null, tagMode: "any" });
+  const pick = (f) => JSON.stringify({ ...f, text: "", tags: [], categories: [], untagged: false, tagMode: "any" });
   return pick(a) === pick(b);
 }
 
@@ -356,8 +376,8 @@ function render_list_controls(f) {
     type: "button",
     class: "preset" + (same_filter(f, preset_filter(p)) ? " active" : ""),
     onclick: () => {
-      // キーワード・タグ・場所はそのまま残す
-      list.filter = structuredClone({ ...preset_filter(p), text: f.text, tags: f.tags, tagMode: f.tagMode, untagged: f.untagged, section: f.section, parentId: f.parentId });
+      // キーワード・種類・タグはそのまま残す
+      list.filter = structuredClone({ ...preset_filter(p), text: f.text, tags: f.tags, categories: f.categories, tagMode: f.tagMode, untagged: f.untagged });
       save_list_filter();
     },
   }, name));
@@ -405,6 +425,12 @@ function render_list_controls(f) {
   $("lf_from").value = f.from;
   $("lf_to").value = f.to;
 
+  $("lf_people").replaceChildren(...people_filter_chips());
+  $("lf_categories").replaceChildren(...Object.entries(CATEGORY_LABEL).map(([k, label]) => el("button", {
+    type: "button",
+    class: "chip" + (f.categories.includes(k) ? " active" : ""),
+    onclick: () => { toggle_in(f.categories, k); save_list_filter(); },
+  }, label)));
   $("lf_tags").replaceChildren(
     // 「タグなし」とタグの選択は同時に成り立たないので、片方を選ぶともう片方を外す
     ...tag_filter_buttons(() => list.filter.tags, (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); }),
@@ -420,22 +446,6 @@ function render_list_controls(f) {
     }, "タグなし"));
   $("lf_tag_mode").value = f.tagMode;
 
-  $("lf_section").value = f.section;
-  // 親の候補：子を持つタスクを木の順に
-  const options = [el("option", { value: "" }, "親：指定なし")];
-  const walk = (key, depth) => {
-    for (const t of children_of(key)) {
-      if (children_of(t.id).length) {
-        options.push(el("option", { value: String(t.id) }, `${"　".repeat(depth)}${t.title} の下`));
-        walk(t.id, depth + 1);
-      }
-    }
-  };
-  walk("root", 0);
-  walk("inbox", 0);
-  $("lf_parent").replaceChildren(...options);
-  $("lf_parent").value = f.parentId === null ? "" : String(f.parentId);
-  if (f.parentId !== null && !state.byId.has(f.parentId)) f.parentId = null;
 
   $("lf_group").value = f.group;
 }
@@ -455,8 +465,6 @@ function setup_list() {
   $("lf_from").addEventListener("change", (ev) => { f().from = ev.target.value; save_list_filter(); });
   $("lf_to").addEventListener("change", (ev) => { f().to = ev.target.value; save_list_filter(); });
   $("lf_tag_mode").addEventListener("change", (ev) => { f().tagMode = ev.target.value; save_list_filter(); });
-  $("lf_section").addEventListener("change", (ev) => { f().section = ev.target.value; save_list_filter(); });
-  $("lf_parent").addEventListener("change", (ev) => { f().parentId = ev.target.value ? Number(ev.target.value) : null; save_list_filter(); });
   $("lf_group").addEventListener("change", (ev) => { f().group = ev.target.value; save_list_filter(); });
   $("lf_reset").addEventListener("click", () => { list.filter = structuredClone(LIST_DEFAULT); save_list_filter(); });
   $("lf_save").addEventListener("click", () => {
@@ -469,4 +477,38 @@ function setup_list() {
     save_json("list_views", list.views);
     render_list();
   });
+}
+
+/// 他の人のタスクの行（読むだけ。名前の変更などはできず、クリックで右に読むだけの詳細を出す）
+function peer_list_row(t, today) {
+  const done = t.status === "done";
+  const row = el("tr", {
+    class: "list_row peer_list_row" + (done ? " done" : "") + (peer_selected(t) ? " selected" : ""),
+    "data-peer_key": peer_key({ path: t.peer, id: t.id }),
+    onclick: () => select_peer(t),
+  });
+  const path = path_titles(t);
+  const [mark, label] = STATUS_MARK[t.status] || ["", ""];
+  const next = t.next_action_date || t.next_action
+    ? el("td", { class: "col_next" + (done ? "" : t.next_action_date && t.next_action_date < today ? " overdue" : t.next_action_date === today ? " today" : "") },
+      t.next_action_date ? short_date(t.next_action_date) + " " : "", t.next_action || "")
+    : el("td", { class: "col_next" });
+  row.append(
+    el("td", { class: "col_check" }, el("span", { class: "status_mark " + t.status, title: label }, mark)),
+    el("td", { class: "col_title" },
+      el("div", { class: "title_line" }, el("span", { class: "title" }, t.title),
+        ...category_badge(t),
+        ...link_mark(t),
+        ...tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); })),
+      el("div", { class: "crumb" }, el("span", { class: "peer_who" }, peer_name(t.peer)), path.length ? ` › ${path.join(" › ")}` : t.is_inbox ? " › その他" : "")),
+    el("td", { class: "col_status" }, el("span", { class: "status_badge " + t.status }, STATUS_LABEL[t.status])),
+    el("td", { class: "col_effort" }, done || t.progress != null || info(t).progress.computed ? `${info(t).progress.percent}%` : ""),
+    date_cell(t.planned_start, t, today),
+    date_cell(t.planned_end, t, today),
+    next,
+    el("td", { class: "col_date" }, t.completed_at ? short_date(t.completed_at.slice(0, 10)) : ""),
+    el("td", { class: "col_effort" }, t.estimate_min ? fmt_hours(t.estimate_min) : ""),
+    effort_cell(t),
+  );
+  return row;
 }

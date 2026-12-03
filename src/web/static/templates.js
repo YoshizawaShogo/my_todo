@@ -35,7 +35,7 @@ function draw_template_panel() {
   $("template_save").disabled = sel.length === 0;
   $("template_save").title = sel.length
     ? `選んだ ${sel.length} 件（子を含む）をテンプレートにする`
-    : "線表か未分類でタスクを選ぶと押せます（Shift・Ctrl で複数）";
+    : "線表か「その他」でタスクを選ぶと押せます（Shift・Ctrl で複数）";
   $("template_list").replaceChildren(
     tpl.list.length
       ? el("ul", { class: "template_items" }, ...tpl.list.map((t) => el("li", {},

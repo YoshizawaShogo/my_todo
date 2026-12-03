@@ -28,7 +28,7 @@
   --muted: #6a737d;
   --border: #d8dee4;
   --row_line: #edf0f3; /* 行の区切り（タスクを 1 件ずつの枠に見せる） */
-  --frame: #b9c2cc; /* 線表・未分類の表の外枠（行の区切りより濃く） */
+  --frame: #b9c2cc; /* 線表・「その他」の表の外枠（行の区切りより濃く） */
   --accent: #2f6fde;
   --accent_soft: #e5eefc;
   --danger: #cf222e;
@@ -288,6 +288,20 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
 }
 
 .detail textarea { resize: vertical; }
+/* メモは等幅（表やコードを貼っても桁がそろう）。日本語も半角の 2 倍の幅になる BIZ UDゴシックを先に使う */
+.detail #detail_note { font-family: "BIZ UDGothic", "MS Gothic", ui-monospace, Consolas, monospace; tab-size: 4; }
+.note_head { display: flex; align-items: center; justify-content: space-between; }
+.note_head .small_button { border-color: var(--border); }
+/* 広げたメモ：画面のほぼ全体に重ねて書く */
+.note_field.expanded {
+  position: fixed; inset: 4vh 6vw; z-index: 45;
+  display: flex; flex-direction: column; gap: 6px; padding: 12px;
+  background: var(--panel); border: 1px solid var(--frame); border-radius: 10px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25);
+}
+.note_field.expanded textarea { flex: 1; resize: none; }
+/* 詳細パネルは sticky で重なりの単位になるので、広げている間はパネルごと手前に出す */
+.detail:has(.note_field.expanded) { z-index: 45; }
 
 .detail_meta { color: var(--muted); font-size: 12px; margin: 0; white-space: pre-line; }
 
@@ -444,6 +458,32 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
   color: var(--text); display: flex; flex-direction: column; gap: 6px; white-space: normal;
 }
 .load_panel[hidden] { display: none; }
+/* 表示する人 */
+.people_wrap { position: relative; display: inline-flex; }
+.people_wrap .small_button { border-color: var(--border); }
+.people_panel { left: 0; right: auto; width: 440px; }
+.people_row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.people_row .people_name { flex: 1; min-width: 0; padding: 2px 6px; }
+.people_state { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.people_state.bad { color: var(--danger); }
+.people_add_title { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.people_add { display: flex; flex-wrap: wrap; gap: 6px; }
+.people_add .people_path { flex: 1 1 100%; padding: 4px 6px; }
+.people_add .people_name { flex: 1; padding: 4px 6px; }
+.people_foot { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.people_foot .small_button { white-space: nowrap; }
+/* 他の人の行（読むだけ） */
+.gantt_row.peer_header .gantt_name { font-weight: 600; gap: 8px; }
+.gantt_row.peer_header { border-top: 1px solid var(--frame); }
+.peer_saved { font-size: 11px; font-weight: normal; color: var(--muted); }
+.gantt_row.peer_row, .gantt_row.peer_header { cursor: default; }
+.peer_links { width: auto; max-width: 420px; }
+.peer_links .link_title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gantt_row.peer_row:hover, .gantt_row.peer_header:hover { background: none; }
+/* 読めなかった人のファイル（画面の上に赤く） */
+.peer_errors { margin: 12px 40px 0; display: flex; flex-direction: column; gap: 4px; }
+.peer_errors[hidden] { display: none; }
+.peer_error { padding: 8px 12px; border: 1px solid var(--danger); border-radius: 8px; background: var(--panel); color: var(--danger); font-size: 13px; }
 .load_panel_title { font-weight: 600; font-size: 13px; }
 .load_row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .load_row input { width: 70px; padding: 2px 6px; }
@@ -885,7 +925,7 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .dp_footer { display: flex; justify-content: space-between; margin-top: 8px; }
 .dp_footer .small_button { border-color: var(--border); }
 
-/* ---------- 未分類ペイン ---------- */
+/* ---------- 「その他」ペイン ---------- */
 .inbox_section { padding: 6px 0 8px; }
 .inbox_section .section_title .small_button { margin-left: 4px; border-color: var(--border); }
 .inbox_list { max-height: max(200px, calc(90vh - 110px)); overflow-y: auto; padding: 0 0 4px; }
@@ -917,8 +957,8 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .gantt_row.empty_row .gantt_name { padding-left: 12px; }
 .gantt_row.empty_row .empty_hint { padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gantt_row.empty_row.drop_into .gantt_name { outline: 2px solid var(--drop); outline-offset: -2px; }
-/* 線表と未分類は中身に合わせて伸び、画面の 9 割ほどを上限にしてその中でスクロールする。
-   下に余白が残るので、その外でスクロールするとページ全体が動いて未分類まで見られる */
+/* 線表と「その他」は中身に合わせて伸び、画面の 9 割ほどを上限にしてその中でスクロールする。
+   下に余白が残るので、その外でスクロールするとページ全体が動いて「その他」まで見られる */
 .gantt_scroll { max-height: max(240px, calc(90vh - 150px)); }
 
 .gantt_header .gantt_name { gap: 6px; }
@@ -1113,6 +1153,7 @@ a.jira_key:hover { text-decoration: underline; }
   border: 1px solid transparent;
   cursor: grab;
 }
+.jira_issue_meta { font-size: 11px; color: var(--muted); }
 .jira_issue:hover { background: var(--row_hover); border-color: var(--border); }
 .jira_issue + .jira_issue { margin-top: 2px; }
 .jira_issue.linked { opacity: 0.6; }
@@ -1353,7 +1394,7 @@ a.jira_key:hover { text-decoration: underline; }
 [data-task_id].tag_drop_target { outline: 2px dashed var(--accent); outline-offset: -2px; background-color: var(--row_hover); }
 body.tag_dragging .tag_chip { cursor: copy; }
 
-/* ---------- 詳細パネル：その他・関連資料 ---------- */
+/* ---------- 詳細パネル：畳める欄（日程・Jira 課題）・関連資料 ---------- */
 .detail_more { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
 .detail_more > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .detail_more[open] > summary { margin-bottom: 8px; }
@@ -1559,6 +1600,9 @@ body.dep_linking, body.dep_linking * { cursor: crosshair !important; }
 .status_mark { display: inline-flex; width: 18px; justify-content: center; font-size: 12px; color: var(--muted); flex: none; cursor: default; }
 .status_mark.doing { color: var(--accent); }
 /* 見積もりがない札 */
+/* 種類の札：色は増やさず、墨の枠で形を変えて（角ばった札）タグや見積もりの札と見分ける */
+.category_badge { font-size: 11px; color: var(--ink); border: 1px solid var(--ink); border-radius: 3px; padding: 0 5px; margin-left: 4px; white-space: nowrap; font-weight: 600; }
+.group_actual { margin-left: 10px; font-weight: normal; color: var(--muted); font-size: 12px; }
 .estimate_badge { font-size: 11px; color: var(--warn); border: 1px solid currentColor; border-radius: 8px; padding: 0 6px; margin-left: 4px; white-space: nowrap; }
 .legend_bar.other { background: repeating-linear-gradient(135deg, var(--panel) 0 3px, var(--bar_todo) 3px 5px); box-shadow: inset 0 0 0 1px var(--muted); }
 
@@ -1619,3 +1663,24 @@ body.dep_linking .progress_knob { display: none; }
 .progress_halo { fill: none; stroke: var(--panel); stroke-width: 5; stroke-linejoin: round; stroke-linecap: round; }
 .progress_line.behind { stroke: var(--danger); stroke-width: 2.5; opacity: 1; }
 .progress_line.ahead { stroke: var(--good); stroke-width: 2.5; opacity: 1; }
+
+/* 他の人のタスクの詳細（読むだけ。入力欄は置かない） */
+.peer_detail { display: flex; flex-direction: column; gap: 10px; }
+.peer_detail[hidden] { display: none; }
+.peer_banner { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; background: var(--bg); }
+.peer_title { font-size: 16px; margin: 0; }
+.peer_field { display: flex; flex-direction: column; gap: 2px; }
+.peer_value { font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.peer_list { margin: 0; padding-left: 18px; }
+.peer_list li.broken { color: var(--danger); }
+.peer_note { margin: 0; width: 100%; white-space: pre-wrap; word-break: break-word; font-family: "BIZ UDGothic", "MS Gothic", ui-monospace, Consolas, monospace; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.peer_who { font-weight: 600; color: var(--text); }
+.tag_chip.peer_tag { border-style: dashed; }
+/* 照合 */
+.reconcile_summary { margin: 4px 0; font-size: 13px; }
+.reconcile_summary.bad { color: var(--danger); }
+.reconcile_list { margin: 4px 0; padding-left: 20px; font-size: 13px; }
+.reconcile_missing, .reconcile_changed { color: var(--danger); }
+.reconcile_unreadable { color: var(--warn); }
+.reconcile_others summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.reconcile_actions { margin: 6px 0; }

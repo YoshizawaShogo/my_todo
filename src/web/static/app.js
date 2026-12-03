@@ -18,6 +18,7 @@ const state = {
   info: new Map(), // id -> 判定の結果
   broken: new Set(), // 順番が逆の依存関係（"先の id-後の id"）
   selectedId: null, // 詳細パネルに出すタスク（最後にクリックしたもの）
+  peerSel: null, // 選んでいる他の人のタスク {path, id}（読むだけ。選んでいる間は自分のタスクを選ばない）
   selected: new Set(), // 選んでいるタスク（Shift・Ctrl＋クリックで複数）
   anchorId: null, // Shift＋クリックの範囲の起点
   dragIds: null, // ドラッグ中のタスク（複数選択ならすべて、画面の並び順）
@@ -122,7 +123,9 @@ function sibling_key(task) {
 }
 
 function parent_of(task) {
-  return task.parent_id === null ? null : state.byId.get(task.parent_id);
+  if (task.parent_id === null) return null;
+  // 他の人のタスク（peer に相手のファイルの場所が入る）は、その人の木でたどる
+  return task.peer ? peer_ctx(task.peer)?.byId.get(task.parent_id) ?? null : state.byId.get(task.parent_id);
 }
 
 /// 親から順に並べた祖先のタイトル
@@ -155,7 +158,8 @@ function is_self_or_descendant(id, maybeDescendantId) {
 
 /// 自分と子孫の工数の合計（分）
 function subtree_actual(task) {
-  return task.actual_min + children_of(task.id).reduce((n, c) => n + subtree_actual(c), 0);
+  const kids = task.peer ? peer_ctx(task.peer)?.kids.get(task.id) || [] : children_of(task.id);
+  return task.actual_min + kids.reduce((n, c) => n + subtree_actual(c), 0);
 }
 
 function count_descendants(id) {
@@ -195,7 +199,7 @@ async function move_relative(id, refId, where) {
   await move(id, key, where === "before" ? refIndex : refIndex + 1);
 }
 
-/// key は親の id か "root"（タスク）/ "inbox"（未分類）
+/// key は親の id か "root"（タスク）/ "inbox"（「その他」）
 async function create(title, key) {
   const body = typeof key === "number" ? { title, parent_id: key } : { title, inbox: key !== "root" };
   const task = await api("POST", "/tasks", body);
@@ -410,6 +414,7 @@ function link_mark(t) {
     onclick: (ev) => {
       ev.stopPropagation();
       if (n === 1) window.open(t.links[0].url, "_blank", "noopener,noreferrer");
+      else if (t.peer) select_peer(t);
       else select(t.id, ev);
     },
   }, n === 1 ? "🔗" : `🔗${n}`)];
@@ -417,6 +422,16 @@ function link_mark(t) {
 
 function tag_filter_chip(t, selected, onToggle) {
   const on = selected.some((n) => same_tag(n, t.name));
+  // 他の人だけが使うタグは絞り込みだけ（自分の DB にないので、名前の変更やドラッグで付けることはしない）
+  if (t.peer) {
+    return el("button", {
+      type: "button",
+      class: "tag_chip peer_tag" + (on ? " active" : ""),
+      style: tag_style(t.name),
+      title: "他の人のタスクに付いているタグ（クリックで絞り込み）",
+      onclick: () => onToggle(t.name),
+    }, t.name, el("span", { class: "count" }, String(t.count)));
+  }
   const chip = el("button", {
     type: "button",
     class: "tag_chip" + (on ? " active" : ""),
@@ -452,7 +467,7 @@ function end_tag_drag() {
   document.querySelectorAll(".tag_drop_target").forEach((r) => r.classList.remove("tag_drop_target"));
 }
 
-/// タグを運んでいる間は、タスクの行（線表・未分類・詳細・工数記録）を落とし先にする。
+/// タグを運んでいる間は、タスクの行（線表・「その他」・詳細・工数記録）を落とし先にする。
 /// 名前のドラッグ（並べ替え）の処理より先に受け取って、そちらには渡さない
 function setup_tag_drop() {
   const rowAt = (ev) => (state.dragTag ? ev.target.closest?.("[data-task_id]") : null);
@@ -516,11 +531,12 @@ function setup_tag_drop() {
 /// getSelected は最新の選択（配列）を返す関数（絞り込みの条件オブジェクトは差し替わることがあるため）
 function tag_filter_buttons(getSelected, onToggle) {
   const selected = getSelected();
-  const byUse = [...state.tags].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "ja"));
-  const shown = byUse.filter((t, i) => i < TAG_FILTER_SHOW || selected.some((n) => same_tag(n, t.name)));
-  const rest = state.tags.length - shown.length;
+  // 自分のタグが先、表示している他の人だけが使うタグが後（filter_tags の並び）
+  const all = filter_tags();
+  const shown = all.filter((t, i) => i < TAG_FILTER_SHOW || selected.some((n) => same_tag(n, t.name)));
+  const rest = all.length - shown.length;
   const chips = shown.map((t) => tag_filter_chip(t, selected, onToggle));
-  if (state.tags.length > TAG_FILTER_SHOW) {
+  if (all.length > TAG_FILTER_SHOW) {
     chips.push(el("button", {
       type: "button",
       class: "chip tag_more",
@@ -563,7 +579,7 @@ function open_tag_picker(anchor, getSelected, onToggle) {
 function draw_tag_picker_list(input, listEl) {
   const q = input.value.trim().toLowerCase().replace(/^#/, "");
   const selected = tagPicker.getSelected();
-  const hits = state.tags.filter((t) => !q || t.name.toLowerCase().includes(q));
+  const hits = filter_tags().filter((t) => !q || t.name.toLowerCase().includes(q));
   listEl.replaceChildren(...(hits.length
     ? hits.map((t) => {
       const chip = tag_filter_chip(t, selected, (name) => {
@@ -582,7 +598,10 @@ function close_tag_picker() {
 /// 絞り込みで選んでいるタグのうち、もうどのタスクにも付いていないものを外す
 /// （外さないと、ボタンは消えたのに絞り込みだけ残り、タスクが全部隠れてしまう）
 function prune_tag_filters() {
-  const exists = (n) => state.tags.some((t) => same_tag(t.name, n));
+  // 他の人のファイルを読む前は、他の人のタグかどうか分からないので外さない
+  if (!people.loaded) return;
+  const tags = filter_tags();
+  const exists = (n) => tags.some((t) => same_tag(t.name, n));
   const prune = (f, save) => {
     const kept = f.tags.filter(exists);
     if (kept.length !== f.tags.length) {
@@ -671,6 +690,8 @@ function fmt(s) {
 }
 
 const STATUS_LABEL = { todo: "未着手", doing: "作業中", done: "完了" };
+/// 種類（タスクは既定なので札を出さない）
+const CATEGORY_LABEL = { task: "タスク", improvement: "改善", qa: "Q&A" };
 
 // ---------- 判定 ----------
 // 期限切れ・遅れ・負荷・進捗・依存関係の判定は、サーバー（src/service/analysis_service.rs）が /board で返す。
@@ -683,6 +704,7 @@ const NO_INFO = {
 };
 /// そのタスクの判定の結果
 function info(t) {
+  if (t.peer) return peer_ctx(t.peer)?.pinfo.get(t.id) || NO_INFO;
   return state.info.get(t.id) || NO_INFO;
 }
 
@@ -772,9 +794,16 @@ function setup_detail_progress() {
   });
 }
 
+/// 種類の札（改善・Q&A のときだけ。タグに埋もれないよう、タグより前に別の形で出す）
+function category_badge(t) {
+  return t.category && t.category !== "task"
+    ? [el("span", { class: "category_badge " + t.category, title: `種類：${CATEGORY_LABEL[t.category]}` }, CATEGORY_LABEL[t.category])]
+    : [];
+}
+
 /// 見積もりがないことを行に出す札
 function estimate_badge(t) {
-  return info(t).needs_estimate ? [el("span", { class: "estimate_badge", title: "見積もりがありません。右の詳細欄の「見積もり」に入れてください" }, "見積もりなし")] : [];
+  return !t.peer && info(t).needs_estimate ? [el("span", { class: "estimate_badge", title: "見積もりがありません。右の詳細欄の「見積もり」に入れてください" }, "見積もりなし")] : [];
 }
 
 /// バーの太さの区切り（分）。線表の凡例の「太さ」から変える（既定は 太い 8h 以上・普通 2h 以上）
@@ -1000,7 +1029,7 @@ function attach_tree_drag(handle, rowEl, task) {
   });
 }
 
-/// グループ見出し（タスク / 未分類）に落とすと、その最上位の末尾へ
+/// グループ見出し（タスク / 「その他」）に落とすと、その最上位の末尾へ
 function attach_group_drop(rowEl, key) {
   rowEl.addEventListener("dragover", (ev) => {
     if (state.dragId === null) return;
@@ -1098,6 +1127,7 @@ async function remove_selected_dependency() {
 
 function select(id, ev) {
   if (id !== null && state.selectedDep) clear_dep_selection();
+  state.peerSel = null; // 他の人のタスクの選択は外す（自分のタスクと番号が重なるので、同時には選ばない）
   if (id === null) {
     state.selected = new Set();
     state.selectedId = null;
@@ -1125,7 +1155,7 @@ function is_selected(id) {
   return state.selected.has(id);
 }
 
-/// 今のタブで見えているタスクの並び順（線表 → 未分類のように画面の上から）
+/// 今のタブで見えているタスクの並び順（線表 → 「その他」のように画面の上から）
 function visible_task_order() {
   const ids = [...document.querySelectorAll(`#view_${state.tab} [data-task_id]`)].map((e) => Number(e.dataset.task_id));
   return ids.filter((v, i) => ids.indexOf(v) === i);
@@ -1133,7 +1163,8 @@ function visible_task_order() {
 
 /// 表は作り直さずに、選択の見た目だけ変える（ダブルクリックやドラッグを妨げないため）
 function apply_selection_classes() {
-  document.querySelectorAll("[data-task_id].selected").forEach((r) => r.classList.remove("selected"));
+  document.querySelectorAll("[data-task_id].selected, [data-peer_key].selected").forEach((r) => r.classList.remove("selected"));
+  if (state.peerSel) document.querySelectorAll(`[data-peer_key="${CSS.escape(peer_key(state.peerSel))}"]`).forEach((r) => r.classList.add("selected"));
   for (const id of state.selected) {
     document.querySelectorAll(`[data-task_id="${id}"]`).forEach((r) => r.classList.add("selected"));
   }
@@ -1217,8 +1248,17 @@ function render_detail_links(task) {
   }));
 }
 
-let detailMoreTab = null; // 「その他」の開閉を最後に決めたときのタブ
+let detailMoreTab = null; // 畳める欄（日程・Jira 課題）の開閉を最後に決めたときのタブ
 
+
+/// メモ欄を大きく広げる・戻す（広げても同じ textarea なので、保存の仕組みはそのまま）
+function set_note_expanded(on) {
+  const field = $("note_field");
+  if (field.classList.contains("expanded") === on) return;
+  field.classList.toggle("expanded", on);
+  $("note_expand").textContent = on ? "戻す" : "広げる";
+  if (on) $("detail_note").focus();
+}
 
 function render_detail() {
   const panel = $("detail");
@@ -1227,11 +1267,24 @@ function render_detail() {
   // 詳細の欄は、タスクを選べるタブでは最初から場所を取っておく（選んだときに左の配置がずれないように）
   panel.hidden = !["gantt", "list", "work"].includes(state.tab) || Boolean(state.tab === "gantt" && dep_of_selected());
   render_dep_pane();
+  // 他の人のタスクは、編集の欄とは別の「読むだけ」の欄に出す（編集の処理が動く余地を作らない）
+  const peerTask = selected_peer_task();
+  $("peer_detail").hidden = !peerTask;
+  if (peerTask) {
+    $("detail_body").hidden = true;
+    $("detail_empty").hidden = true;
+    $("detail_close").hidden = false;
+    renderedDetailId = null;
+    set_note_expanded(false);
+    render_peer_detail(peerTask);
+    return;
+  }
   $("detail_body").hidden = !task;
   $("detail_empty").hidden = Boolean(task);
   $("detail_close").hidden = !task;
   if (!task) {
     renderedDetailId = null;
+    set_note_expanded(false);
     return;
   }
   // 入力中の欄は上書きしない
@@ -1275,8 +1328,8 @@ function render_detail() {
   fill("detail_estimate", task.estimate_min === null ? "" : fmt_hours(task.estimate_min));
   render_detail_progress(task);
   const actual = subtree_actual(task);
-  // 「その他」：タブを切り替えたときだけ開閉を決める（詳細タブでは開く、ほかでは畳む）。中身は畳んでいても見出しに要約を出す。
-  // 開始・終了予定日は、線表ではバーで決めるので「その他」に、詳細タブでは上に置く
+  // 畳める欄（日程・Jira 課題）：タブを切り替えたときだけ開閉を決める（詳細タブでは開く、ほかでは畳む）。中身は畳んでいても見出しに要約を出す。
+  // 開始・終了予定日は、線表ではバーで決めるので畳める欄に、詳細タブでは上に置く
   if (detailMoreTab !== state.tab) {
     detailMoreTab = state.tab;
     $("detail_more").open = state.tab === "list";
@@ -1287,11 +1340,13 @@ function render_detail() {
     more.push(`${task.planned_start ? short_date(task.planned_start) : ""}〜${task.planned_end ? short_date(task.planned_end) : ""}`);
   }
   if (task.jira_key) more.push(task.jira_key);
-  $("detail_more_summary").textContent = more.length ? `：${more.join("・")}` : state.tab === "gantt" ? "（日程・Jira 課題）" : "（Jira 課題）";
+  $("detail_more_label").textContent = state.tab === "gantt" ? "日程・Jira 課題" : "Jira 課題";
+  $("detail_more_summary").textContent = more.length ? `：${more.join("・")}` : "";
 
   render_detail_links(task);
   render_detail_deps(task);
   $("detail_kind").value = task.kind || "self";
+  $("detail_category").value = task.category || "task";
   $("detail_tags").replaceChildren(...task.tags.map((name) => el("span", {
     class: "tag_chip",
     style: tag_style(name),
@@ -1312,7 +1367,7 @@ function render_detail() {
   // 場所だけを出す（作った日・着手・完了は「変更の履歴」に出るので、ここでは重ねない）
   const path = path_titles(task);
   // 場所と、記録した工数（結果）。記録がなければ工数の行は出さない
-  const meta = [`場所：${path.length ? path.join(" › ") : task.is_inbox ? "未分類" : "線表の最上位"}`];
+  const meta = [`場所：${path.length ? path.join(" › ") : task.is_inbox ? "その他" : "線表の最上位"}`];
   if (actual) {
     const est = info(task).estimate_min;
     meta.push(`記録した工数：${fmt_effort(actual)}${actual !== task.actual_min ? "（子を含む）" : ""}` +
@@ -1358,6 +1413,7 @@ function describe_event(e) {
     case "tags": return change("タグ");
     case "estimate": return change("見積もり", (v) => fmt_hours(Number(v)));
     case "jira": return change("Jira 課題");
+    case "category": return `種類を変更: ${CATEGORY_LABEL[o] ?? o} → ${CATEGORY_LABEL[n] ?? n}`;
     case "kind": return `担当を変更: ${o === "external" ? "他の人" : "自分"} → ${n === "external" ? "他の人" : "自分"}`;
     default: return `${e.kind}: ${o ?? ""} → ${n ?? ""}`;
   }
@@ -1464,6 +1520,13 @@ function setup_detail() {
     noteTimer = setTimeout(saveNote, 800);
   });
   $("detail_note").addEventListener("blur", saveNote);
+  $("note_expand").addEventListener("click", () => set_note_expanded(!$("note_field").classList.contains("expanded")));
+  $("detail_note").addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("note_field").classList.contains("expanded")) {
+      ev.preventDefault();
+      set_note_expanded(false);
+    }
+  });
   // 関連資料：URL を貼り付けたらすぐ足す（Enter でも足せる）。名前はサーバーがリンク先のページから取る
   const linkInput = $("detail_link_input");
   const addLink = async () => {
@@ -1502,6 +1565,7 @@ function setup_detail() {
   });
   $("detail_delete").addEventListener("click", () => remove(state.selectedId));
   $("detail_kind").addEventListener("change", (ev) => { if (state.selectedId !== null) update(state.selectedId, { kind: ev.target.value }); });
+  $("detail_category").addEventListener("change", (ev) => { if (state.selectedId !== null) update(state.selectedId, { category: ev.target.value }); });
   $("detail_dep_input").addEventListener("keydown", (ev) => {
     if (ev.key !== "Enter" || ev.isComposing) return;
     const label = ev.target.value.trim();
@@ -1570,7 +1634,7 @@ function setup() {
     } else if (ev.key === "Escape" && !typing && clip.mode === "cut") {
       clear_cut();
       toast("切り取りをやめました");
-    } else if (ev.key === "Escape" && !typing && state.selectedId !== null) {
+    } else if (ev.key === "Escape" && !typing && (state.selectedId !== null || state.peerSel)) {
       select(null);
     }
   });
@@ -1589,6 +1653,7 @@ function setup() {
   setup_clipboard();
   setup_templates();
   setup_review();
+  setup_people();
   setup_tag_drop();
   // 念のため：ドラッグしていないのに日付の吹き出し・ゴミ箱が残っていたら、次に押したときに片付ける
   document.addEventListener("pointerdown", () => {

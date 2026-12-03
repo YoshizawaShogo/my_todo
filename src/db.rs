@@ -18,6 +18,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/011_reviews.sql"),
     include_str!("../migrations/012_progress.sql"),
     include_str!("../migrations/013_load_thresholds_from.sql"),
+    include_str!("../migrations/014_category.sql"),
+    include_str!("../migrations/015_category_qa.sql"),
 ];
 
 pub fn open(path: &Path) -> AppResult<Connection> {
@@ -25,10 +27,32 @@ pub fn open(path: &Path) -> AppResult<Connection> {
         .map_err(|e| AppError::db(format!("データベースを開けません: {}", path.display()), e))?;
     // 画面（serve）と MCP（mcp）が別プロセスで同じファイルを開くので、書き込みが重なったら待つ
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    // ほかのアプリの SQLite ファイルを選んでしまったときに、表を足したり WAL に変えたりしない
+    // ほかのアプリの SQLite ファイルを選んでしまったときに、表を足したり書き込み方式を変えたりしない
     check_is_my_todo(&conn, path).map_err(|e| e.in_file(path))?;
-    set_wal(&conn)?;
+    set_rollback_journal(&conn)?;
     prepare(conn)
+}
+
+/// この版で読めるデータベースの形式（適用できるマイグレーションの数）
+pub fn latest_version() -> usize {
+    MIGRATIONS.len()
+}
+
+/// ファイルの中身（バイト列）から、メモリ上のデータベースを作る。元のファイルには一切触れない。
+/// 古い形式ならメモリ上でだけマイグレーションする（他の人のファイルを読むとき用）。
+/// 新しい形式かどうかは呼び出し側が `snapshot_version` で先に確かめる
+pub fn open_snapshot(path: &Path, conn: Connection) -> AppResult<Connection> {
+    check_is_my_todo(&conn, path).map_err(|e| e.in_file(path))?;
+    prepare(conn)
+}
+
+/// バイト列をメモリ上のデータベースとして読み込み、その形式（user_version）を返す
+pub fn deserialize(bytes: &[u8]) -> AppResult<(Connection, usize)> {
+    let mut conn = Connection::open_in_memory()?;
+    conn.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)
+        .map_err(|e| AppError::db("データベースとして読めません", e))?;
+    let version = user_version(&conn)?;
+    Ok((conn, version))
 }
 
 #[cfg(test)]
@@ -47,20 +71,24 @@ fn prepare(conn: Connection) -> AppResult<Connection> {
     Ok(conn)
 }
 
-/// WAL に切り替える。切り替えは busy_timeout で待ってくれないので、ほかのプロセスが同時に開いていて
-/// ロックが取れないときは少し待ってやり直す
-fn set_wal(conn: &Connection) -> AppResult<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+/// 書き込み方式を SQLite の既定（ロールバックジャーナル、DELETE）にする。ふだんは .db の 1 ファイルだけで、
+/// 書き込みの間だけ -journal ができてすぐ消える（WAL のように -wal・-shm が残らず、OneDrive でも 1 ファイルで完結する）。
+/// 前の版で WAL にしたファイルもここで戻す。戻すにはほかの接続がないことが要るので、
+/// ほかのプロセス（MCP など）が開いていて戻せないときは、今の方式のまま使う（次に 1 つだけで開いたときに戻る）
+fn set_rollback_journal(conn: &Connection) -> AppResult<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
-        match conn.pragma_update(None, "journal_mode", "WAL") {
+        match conn.pragma_update(None, "journal_mode", "DELETE") {
             Ok(()) => return Ok(()),
             Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == rusqlite::ErrorCode::DatabaseBusy
-                    && std::time::Instant::now() < deadline =>
+                if e.code == rusqlite::ErrorCode::DatabaseBusy =>
             {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(());
+                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(e) => return Err(AppError::db("WAL に切り替えられません", e)),
+            Err(e) => return Err(AppError::db("書き込み方式を切り替えられません", e)),
         }
     }
 }
@@ -145,7 +173,7 @@ mod tests {
             .execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY)")
             .unwrap();
         assert!(open(&other).is_err());
-        // WAL にも変えていない
+        // 書き込み方式も変えていない
         let mode: String = Connection::open(&other)
             .unwrap()
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
@@ -162,13 +190,42 @@ mod tests {
         assert!(open(&newer).is_err());
     }
 
+    /// 前の版で WAL にしたファイルも、開くと既定の方式に戻り、閉じたあと -wal・-shm が残らない
+    #[test]
+    fn wal_files_are_switched_back() {
+        let d = dir();
+        let path = d.join("was_wal.db");
+        for ext in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+        drop(open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        let conn = open(&path).unwrap();
+        let mode: String = conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+        conn.execute("INSERT INTO tag (name) VALUES ('x')", [])
+            .unwrap();
+        drop(conn);
+        for ext in ["-wal", "-shm", "-journal"] {
+            assert!(
+                !std::path::Path::new(&format!("{}{ext}", path.display())).exists(),
+                "{ext} が残っている"
+            );
+        }
+    }
+
     /// 画面と MCP が同時に新しいファイルを開いても、どちらも失敗しない
     #[test]
     fn concurrent_first_open_succeeds() {
         let d = dir();
         for round in 0..10 {
             let path = d.join(format!("race{round}.db"));
-            for ext in ["", "-wal", "-shm"] {
+            for ext in ["", "-wal", "-shm", "-journal"] {
                 let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
             }
             let handles: Vec<_> = (0..2)

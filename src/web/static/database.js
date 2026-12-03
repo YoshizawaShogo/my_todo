@@ -136,7 +136,6 @@ function after_database_switch() {
   work.rows = [];
   work.loadedKey = null;
   helpAbout = null;
-  list.filter.parentId = null;
   draw_db_button();
   load_jira_config().then(() => reload());
 }

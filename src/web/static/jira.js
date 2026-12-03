@@ -16,6 +16,7 @@ const jira = {
   draft: null,
   draftKey: null,
   results: null, // 直前の送信結果
+  reconcile: null, // 直前の照合の結果
   testResult: "",
 };
 
@@ -223,7 +224,13 @@ function draw_jira_issues() {
     const t = linked.get(i.key);
     const row = el("div", { class: "jira_issue" + (t ? " linked" : ""), draggable: "true", title: "左のタスクにドラッグすると紐付く" },
       el("div", { class: "jira_issue_head" }, jira_key_link(i.key), el("span", { class: "status" }, i.status)),
-      el("div", { class: "summary" }, i.summary));
+      el("div", { class: "summary" }, i.summary),
+      // 取り込むときに写す項目（親・日程・見積もり）
+      ...(i.parent || i.due || i.start || i.estimate_min ? [el("div", { class: "jira_issue_meta" }, [
+        i.parent && `親 ${i.parent}`,
+        (i.start || i.due) && `${i.start ? short_date(i.start) : ""}〜${i.due ? short_date(i.due) : ""}`,
+        i.estimate_min && `見積もり ${fmt_hours(i.estimate_min)}`,
+      ].filter(Boolean).join("・"))] : []));
     const foot = el("div", { class: "jira_issue_foot" });
     if (t) {
       foot.append(el("span", { class: "linked_to" }, `→ ${[...path_titles(t), t.title].join(" › ")}`));
@@ -248,11 +255,18 @@ async function link_issue(taskId, key) {
   if (key) toast(`${key} を紐付けました`);
 }
 
+/// 課題を取り込む。親子（サブタスク）・期日・開始日・初期見積もり・状態も写す。
+/// 親が取り込み済みならその下に、最上位は日程があれば線表、なければ「その他」へ入る。過去の worklog は取り込まない
 async function import_issues(issues) {
   if (!issues.length) return;
-  await api("POST", "/jira/import", { issues: issues.map((i) => ({ key: i.key, summary: i.summary })) });
+  const made = await api("POST", "/jira/import", {
+    issues: issues.map((i) => ({
+      key: i.key, summary: i.summary, status_category: i.status_category ?? null,
+      parent: i.parent ?? null, due: i.due ?? null, start: i.start ?? null, estimate_min: i.estimate_min ?? null,
+    })),
+  });
   await reload();
-  toast(`Jira から ${issues.length} 件を未分類に取り込みました`);
+  toast(`Jira から ${made.length} 件を取り込みました（日程のあるものは線表、ないものは「その他」へ）`);
 }
 
 async function fetch_jira_issues() {
@@ -320,6 +334,7 @@ function draw_jira_draft() {
 // ---------- 操作 ----------
 function setup_jira() {
   $("jira_fields_compare").addEventListener("click", compare_jira_fields);
+  $("jira_reconcile").addEventListener("click", reconcile_jira);
   $("jira_save").addEventListener("click", async () => {
     const body = { base_url: $("jira_url").value, start_field: $("jira_start_field").value };
     const token = $("jira_token").value;
@@ -353,7 +368,7 @@ function setup_jira() {
   $("jira_import_all").addEventListener("click", () => {
     const linked = new Set(state.tasks.filter((t) => t.jira_key).map((t) => t.jira_key));
     const unlinked = (jira.issues || []).filter((i) => !linked.has(i.key));
-    if (unlinked.length && confirm(`${unlinked.length} 件の課題を、未分類のタスクとして取り込みますか？`)) import_issues(unlinked);
+    if (unlinked.length && confirm(`${unlinked.length} 件の課題を取り込みますか？\n親子・日程・見積もり・状態も写します（日程のあるものは線表、ないものは「その他」へ）。過去の工数は取り込みません`)) import_issues(unlinked);
   });
   $("jira_send").addEventListener("click", async () => {
     const pending = jira.draft?.lines.filter((l) => l.action !== "unchanged") || [];
@@ -372,4 +387,78 @@ function setup_jira() {
       render();
     }
   });
+}
+
+// ---------- 照合 ----------
+const CHECK_LABEL = {
+  missing: "Jira で消されています",
+  changed: "Jira で時間が直されています",
+  outside: "このアプリが送っていない記録（乗り換え前・Jira で直接記録した分）",
+  unreadable: "課題を読めません",
+};
+
+async function reconcile_jira() {
+  const box = $("jira_reconcile_result");
+  $("jira_reconcile").disabled = true;
+  box.replaceChildren(el("p", { class: "empty_hint" }, "照合しています…"));
+  try {
+    jira.reconcile = await api("GET", "/jira/reconcile");
+  } catch {
+    box.replaceChildren();
+    return;
+  } finally {
+    $("jira_reconcile").disabled = false;
+  }
+  draw_reconcile();
+}
+
+function draw_reconcile() {
+  const r = jira.reconcile;
+  const box = $("jira_reconcile_result");
+  if (!r) return;
+  if (!r.issues) {
+    box.replaceChildren(el("p", { class: "empty_hint" }, "まだ Jira に送った工数がありません"));
+    return;
+  }
+  const problems = r.checks.filter((c) => c.kind === "missing" || c.kind === "changed");
+  const others = r.checks.filter((c) => c.kind === "outside" || c.kind === "unreadable");
+  const line = (c) => el("li", { class: "reconcile_" + c.kind },
+    jira_key_link(c.issue_key), " ",
+    c.work_date ? short_date(c.work_date) + "：" : "",
+    CHECK_LABEL[c.kind],
+    c.kind === "changed" ? `（送った ${fmt_hours(c.sent_minutes)} → Jira ${fmt_hours(c.jira_minutes)}）` : "",
+    c.kind === "missing" ? `（送った ${fmt_hours(c.sent_minutes)}）` : "",
+    c.kind === "outside" ? `（${fmt_hours(c.jira_minutes)}）` : "",
+    c.message ? `：${c.message}` : "");
+  box.replaceChildren(
+    el("p", { class: problems.length ? "reconcile_summary bad" : "reconcile_summary" },
+      `${r.issues} 件の課題を確かめました。一致 ${r.matched} 件` + (problems.length ? `・食い違い ${problems.length} 件` : "・食い違いはありません")),
+    ...(problems.length ? [
+      el("ul", { class: "reconcile_list" }, ...problems.map(line)),
+      el("div", { class: "reconcile_actions" },
+        el("button", {
+          type: "button",
+          class: "small_button primary",
+          title: "Jira には書きません。記録を Jira に合わせるので、上の「エクスポート」の下書きに手元の工数との違いが出て、確かめてから送り直せます",
+          onclick: fix_reconcile,
+        }, "記録を Jira に合わせる（送り直せるようにする）")),
+    ] : []),
+    ...(others.length ? [el("details", { class: "reconcile_others" },
+      el("summary", {}, `知らせ ${others.length} 件（直す必要はないもの・読めない課題）`),
+      el("ul", { class: "reconcile_list" }, ...others.map(line)))] : []),
+  );
+}
+
+async function fix_reconcile() {
+  const r = jira.reconcile;
+  try {
+    const res = await api("POST", "/jira/reconcile/fix", { expected: r.checks });
+    toast(`${res.fixed} 件の記録を Jira に合わせました。エクスポートの下書きで確かめて送り直してください`);
+  } catch {
+    return; // 変わっていたら api() が知らせる
+  }
+  jira.reconcile = null;
+  $("jira_reconcile_result").replaceChildren();
+  jira.draftKey = null;
+  await reload();
 }

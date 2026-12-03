@@ -9,7 +9,9 @@ use axum::{Json, Router};
 use serde_json::json;
 
 use super::AppState;
-use crate::model::{MoveTarget, NewTask, Placement, TagCount, Task, TaskEvent, TaskPatch};
+use crate::model::{
+    MoveTarget, NewTask, Placement, TagCount, Task, TaskEvent, TaskPatch, TaskStatus,
+};
 use crate::service::agenda_service::{self, Agenda};
 use crate::service::analysis_service::{self, Board};
 use crate::service::template_service::{self, Template, TemplateSummary};
@@ -59,6 +61,8 @@ pub fn router() -> Router<AppState> {
         .route("/jira/fields", get(compare_jira_fields))
         .route("/jira/fields/push", post(push_jira_fields))
         .route("/jira/fields/pull", post(pull_jira_fields))
+        .route("/jira/reconcile", get(reconcile_jira))
+        .route("/jira/reconcile/fix", post(fix_jira_records))
         .route("/about", get(about))
         .route("/databases", get(list_databases))
         .route("/databases/open", post(open_database))
@@ -72,6 +76,7 @@ pub fn router() -> Router<AppState> {
                 .delete(delete_template),
         )
         .route("/templates/{id}/apply", post(apply_template))
+        .route("/peers", get(get_peers).put(save_peers))
         .route("/bye", post(bye))
         .route("/undo", post(undo))
         .route("/redo", post(redo))
@@ -146,6 +151,8 @@ fn describe_patch(p: &TaskPatch) -> &'static str {
         "メモの変更"
     } else if p.kind.is_some() {
         "担当の変更"
+    } else if p.category.is_some() {
+        "種類の変更"
     } else {
         "変更"
     }
@@ -397,6 +404,39 @@ async fn compare_jira_fields(State(s): State<AppState>) -> Response {
     }
 }
 
+/// 送った記録と Jira にある自分の作業記録を照合する（読むだけ）
+async fn reconcile_jira(State(s): State<AppState>) -> Response {
+    let client = match jira_client(&s) {
+        Ok(c) => c,
+        Err(e) => return jira_error(e),
+    };
+    match jira::reconcile(&client, &s.conn).await {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => jira_error(e),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct FixRequest {
+    /// 画面で確認した照合の結果（照合し直して食い違ったら何もしない）
+    expected: Vec<jira::WorklogCheck>,
+}
+
+/// 照合の食い違いに合わせて送った記録を直す（Jira には書かない。送り直すのは送信の下書きから）
+async fn fix_jira_records(State(s): State<AppState>, Json(q): Json<FixRequest>) -> Response {
+    let client = match jira_client(&s) {
+        Ok(c) => c,
+        Err(e) => return jira_error(e),
+    };
+    match jira::fix_records(&client, &s.conn, &q.expected).await {
+        Ok(n) => Json(json!({ "fixed": n })).into_response(),
+        Err(e) if e == jira::RECONCILE_CHANGED => {
+            (StatusCode::CONFLICT, Json(json!({ "error": e }))).into_response()
+        }
+        Err(e) => jira_error(e),
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct FieldsRequest {
     /// 画面で確認した違い（比べ直して食い違ったら何もしない）
@@ -621,6 +661,134 @@ async fn open_database(State(s): State<AppState>, Json(req): Json<OpenDb>) -> Re
     list_databases(State(s)).await.into_response()
 }
 
+// ---------- 他の人のファイル（読むだけ） ----------
+
+/// 読んだ結果。ファイルが変わらず日付も同じなら、読み直さずに返す
+pub struct PeerCache {
+    stamp: crate::peer::Stamp,
+    today: String,
+    board: Arc<crate::peer::PeerBoard>,
+}
+
+/// 他の人のファイルを読み、線表に出す分を返す。読めないものは理由を返し、ほかの人の分は続ける
+async fn get_peers(
+    State(s): State<AppState>,
+    Query(q): Query<AgendaQuery>,
+) -> Json<serde_json::Value> {
+    let today = q
+        .today
+        .unwrap_or_else(|| crate::service::today().to_string());
+    let own = current_db(&s);
+    let peers = Config::load().peers;
+    let cache = s.peer_cache.clone();
+    // 共有フォルダのファイルは読むのに時間がかかることがあるので、非同期の処理を止めない
+    let result = tokio::task::spawn_blocking(move || {
+        peers
+            .into_iter()
+            .map(|p| {
+                let base = json!({ "name": p.name, "path": plain_path(&p.path) });
+                match read_peer(&cache, &p.path, &own, &today) {
+                    Ok((board, st)) => json!({ "name": p.name, "path": plain_path(&p.path), "ok": true, "saved_at": st.saved_at(), "board": &*board }),
+                    Err(e) => {
+                        let mut v = base;
+                        v["ok"] = json!(false);
+                        v["error"] = json!(e.to_string());
+                        v
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    Json(json!({ "peers": result }))
+}
+
+fn read_peer(
+    cache: &std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, PeerCache>>,
+    path: &std::path::Path,
+    own: &std::path::Path,
+    today: &str,
+) -> Result<(Arc<crate::peer::PeerBoard>, crate::peer::Stamp), crate::peer::PeerError> {
+    if config::normalize(path) == own {
+        return Err(crate::peer::PeerError::Own);
+    }
+    let st = crate::peer::stamp(path)?;
+    if let Some(c) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path)
+        && c.stamp == st
+        && c.today == today
+    {
+        return Ok((c.board.clone(), st));
+    }
+    let (conn, st) = crate::peer::open(path)?;
+    let board = Arc::new(crate::peer::board(&conn, today)?);
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        path.to_path_buf(),
+        PeerCache {
+            stamp: st,
+            today: today.to_string(),
+            board: board.clone(),
+        },
+    );
+    Ok((board, st))
+}
+
+#[derive(serde::Deserialize)]
+struct PeerInput {
+    name: String,
+    path: String,
+}
+
+/// 他の人のファイルの一覧（名前と場所）をまとめて保存する
+async fn save_peers(State(s): State<AppState>, Json(input): Json<Vec<PeerInput>>) -> Response {
+    let mut peers = Vec::new();
+    for p in input {
+        let raw = p.path.trim().trim_matches('"');
+        if raw.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "ファイルの場所を入れてください" })),
+            )
+                .into_response();
+        }
+        let mut path = std::path::PathBuf::from(raw);
+        // フォルダを指定されたら、その中の my_todo.db
+        if path.is_dir() {
+            path = path.join("my_todo.db");
+        }
+        let path = config::normalize(&path);
+        if path == current_db(&s) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "自分が今開いているファイルです" })),
+            )
+                .into_response();
+        }
+        if peers.iter().any(|q: &config::Peer| q.path == path) {
+            continue;
+        }
+        // 名前がなければファイル名（拡張子なし）
+        let name = match p.name.trim() {
+            "" => path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            n => n.to_string(),
+        };
+        peers.push(config::Peer { name, path });
+    }
+    let mut c = Config::load();
+    c.peers = peers;
+    if let Err(e) = c.save() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("設定を保存できません: {e}") })),
+        )
+            .into_response();
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
 #[derive(serde::Deserialize)]
 struct ForgetDb {
     path: String,
@@ -648,7 +816,10 @@ async fn search_jira(State(s): State<AppState>, Query(q): Query<JiraSearchQuery>
         Ok(c) => c,
         Err(e) => return jira_error(e),
     };
-    match client.search(&q.jql, 200).await {
+    let start_field = with_conn(&s, jira_service::get_config)
+        .ok()
+        .and_then(|c| c.start_field);
+    match client.search(&q.jql, 200, start_field.as_deref()).await {
         Ok(issues) => Json(issues).into_response(),
         Err(e) => jira_error(e),
     }
@@ -658,6 +829,17 @@ async fn search_jira(State(s): State<AppState>, Query(q): Query<JiraSearchQuery>
 struct ImportIssue {
     key: String,
     summary: String,
+    // 以下は乗り換えのための取り込みで使う（検索の結果をそのまま渡す。なければ入れない）
+    #[serde(default)]
+    status_category: Option<jira::StatusCategory>,
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default)]
+    due: Option<String>,
+    #[serde(default)]
+    start: Option<String>,
+    #[serde(default)]
+    estimate_min: Option<i64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -665,40 +847,113 @@ struct JiraImport {
     issues: Vec<ImportIssue>,
 }
 
-/// Jira の課題を、課題キー付きのタスクとして未分類に取り込む（まとめて 1 回の操作）
+/// Jira の課題を、課題キー付きのタスクとして取り込む（まとめて 1 回の操作。Ctrl+Z で全部戻せる）。
+/// 乗り換えのため、親子（サブタスク）・期日・開始日・初期見積もり・状態も写す。
+/// 親が取り込む中にあるか、すでに紐付いたタスクがあれば、その子にする。最上位は、日程があれば線表、なければ「その他」へ。
+/// 過去の worklog は取り込まない（手元の実績にすると、送り直して二重になるため。乗り換えた日から手元で記録する）
 async fn import_jira(
     State(s): State<AppState>,
     Json(req): Json<JiraImport>,
 ) -> ApiResult<Vec<Task>> {
     let label = format!("Jira から {} 件の取り込み", req.issues.len());
     with_conn(&s, |c| {
-        undo_service::record(c, &label, |c| {
-            let mut out = Vec::new();
-            for i in req.issues {
-                let title = if i.summary.trim().is_empty() {
-                    i.key.clone()
-                } else {
-                    i.summary
-                };
-                let t = task_service::create_task(
-                    c,
-                    NewTask {
-                        title,
-                        parent_id: None,
-                        note: None,
-                        inbox: Some(true),
-                    },
-                )?;
-                let patch = TaskPatch {
-                    jira_key: Some(Some(i.key)),
-                    ..Default::default()
-                };
-                out.push(task_service::update_task(c, t.id, patch)?);
-            }
-            Ok(out)
-        })
+        undo_service::record(c, &label, |c| import_issues(c, req.issues))
     })
     .map(Json)
+}
+
+fn import_issues(
+    c: &rusqlite::Connection,
+    issues: Vec<ImportIssue>,
+) -> Result<Vec<Task>, ServiceError> {
+    use rusqlite::OptionalExtension;
+    let linked = |c: &rusqlite::Connection, key: &str| -> Result<Option<i64>, ServiceError> {
+        Ok(c.query_row(
+            "SELECT task_id FROM jira_link WHERE issue_key = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?)
+    };
+    let mut pending = issues;
+    let mut out = Vec::new();
+    // 親を先に作る：親が取り込む中にまだ残っているものは後回しにする（親子が輪になっていたら、残りは最上位に置く）
+    while !pending.is_empty() {
+        let ready: Vec<usize> = (0..pending.len())
+            .filter(|&n| {
+                pending[n]
+                    .parent
+                    .as_ref()
+                    .is_none_or(|p| !pending.iter().any(|q| &q.key == p))
+            })
+            .collect();
+        let take: Vec<usize> = if ready.is_empty() {
+            (0..pending.len()).collect()
+        } else {
+            ready
+        };
+        let mut batch = Vec::new();
+        for n in take.into_iter().rev() {
+            batch.push(pending.remove(n));
+        }
+        batch.reverse();
+        for i in batch {
+            // すでに紐付いている課題は取り込まない（二重に作らない）
+            if linked(c, &i.key)?.is_some() {
+                continue;
+            }
+            let parent_id = match &i.parent {
+                Some(p) => linked(c, p)?,
+                None => None,
+            };
+            let title = if i.summary.trim().is_empty() {
+                i.key.clone()
+            } else {
+                i.summary.clone()
+            };
+            let has_dates = i.due.is_some() || i.start.is_some();
+            let t = task_service::create_task(
+                c,
+                NewTask {
+                    title,
+                    parent_id,
+                    note: None,
+                    inbox: Some(parent_id.is_none() && !has_dates),
+                },
+            )?;
+            // 開始日が期日より後なら、食い違うので開始日は入れない
+            let start = match (&i.start, &i.due) {
+                (Some(s), Some(d)) if s > d => None,
+                (s, _) => s.clone(),
+            };
+            let patch = TaskPatch {
+                jira_key: Some(Some(i.key.clone())),
+                planned_start: start.map(Some),
+                planned_end: i.due.clone().map(Some),
+                estimate_min: i.estimate_min.map(Some),
+                ..Default::default()
+            };
+            let mut t = task_service::update_task(c, t.id, patch)?;
+            // 状態は日程などを入れたあとに変える（完了にすると日程を変えられなくなるため）
+            let status = match i.status_category {
+                Some(jira::StatusCategory::Done) => Some(TaskStatus::Done),
+                Some(jira::StatusCategory::Indeterminate) => Some(TaskStatus::Doing),
+                Some(jira::StatusCategory::New) | None => None,
+            };
+            if let Some(st) = status {
+                t = task_service::update_task(
+                    c,
+                    t.id,
+                    TaskPatch {
+                        status: Some(st),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            out.push(t);
+        }
+    }
+    Ok(out)
 }
 
 #[derive(serde::Deserialize)]
@@ -1038,4 +1293,65 @@ async fn apply_template(
         })
     })
     .map(|created| Json(Applied { created }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issue(v: serde_json::Value) -> ImportIssue {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// 乗り換えの取り込み：親子・日程・見積もり・状態を写し、紐付け済みは作らない。日程のない最上位は「その他」へ
+    #[test]
+    fn import_builds_tree_with_dates_and_status() {
+        let c = crate::db::open_in_memory().unwrap();
+        // 子を親より先に並べても、親の下に入る
+        let out = import_issues(
+            &c,
+            vec![
+                issue(json!({ "key": "ABC-2", "summary": "子", "parent": "ABC-1", "due": "2026-12-10", "start": "2026-12-01", "estimate_min": 240, "status_category": "done" })),
+                issue(json!({ "key": "ABC-1", "summary": "親", "status_category": "indeterminate", "due": "2026-12-20" })),
+                issue(json!({ "key": "ABC-3", "summary": "日程なし", "start": "2026-12-09", "due": "2026-12-05" })),
+            ],
+        )
+        .unwrap();
+        assert_eq!(out.len(), 3);
+        let by = |k: &str| {
+            out.iter()
+                .find(|t| t.jira_key.as_deref() == Some(k))
+                .unwrap()
+                .clone()
+        };
+        let (p, ch, other) = (by("ABC-1"), by("ABC-2"), by("ABC-3"));
+        assert_eq!(ch.parent_id, Some(p.id));
+        assert!(!p.is_inbox);
+        assert_eq!(p.status, TaskStatus::Doing);
+        assert_eq!(ch.status, TaskStatus::Done);
+        assert_eq!(ch.planned_start.as_deref(), Some("2026-12-01"));
+        assert_eq!(ch.estimate_min, Some(240));
+        // 開始日が期日より後なら開始日は入れない。日程（期日）があるので線表へ
+        assert_eq!(other.planned_start, None);
+        assert!(!other.is_inbox);
+        // もう一度取り込んでも二重にならない。紐付け済みの親の下に新しい子が入る
+        let again = import_issues(
+            &c,
+            vec![
+                issue(json!({ "key": "ABC-1", "summary": "親" })),
+                issue(json!({ "key": "ABC-4", "summary": "新しい子", "parent": "ABC-1" })),
+                issue(json!({ "key": "ABC-5", "summary": "メモ" })),
+            ],
+        )
+        .unwrap();
+        assert_eq!(again.len(), 2);
+        let find = |k: &str| {
+            again
+                .iter()
+                .find(|t| t.jira_key.as_deref() == Some(k))
+                .unwrap()
+        };
+        assert_eq!(find("ABC-4").parent_id, Some(p.id));
+        assert!(find("ABC-5").is_inbox);
+    }
 }

@@ -31,6 +31,18 @@ str_enum! {
 }
 
 str_enum! {
+    /// タスクの種類（タグとは別枠。振り返りで「改善や問い合わせにどれだけ使ったか」を見るため）
+    pub enum TaskCategory {
+        /// 予定していた作業（既定）
+        Task => "task",
+        /// 改善：すでにあるものを良くする・直す作業
+        Improvement => "improvement",
+        /// Q&A：問い合わせへの対応（予定外に入り、時間を取られやすい）
+        Qa => "qa",
+    }
+}
+
+str_enum! {
     /// 変更履歴（task_event）の種類
     pub enum EventKind {
         Created => "created",
@@ -43,6 +55,7 @@ str_enum! {
         Estimate => "estimate",
         Jira => "jira",
         Kind => "kind",
+        Category => "category",
     }
 }
 
@@ -60,6 +73,8 @@ pub struct Task {
     pub parent_id: Option<i64>,
     pub title: String,
     pub kind: TaskKind,
+    /// 種類（タスク・改善・Q&A）
+    pub category: TaskCategory,
     pub external_job_id: Option<i64>,
     pub status: TaskStatus,
     pub is_inbox: bool,
@@ -91,7 +106,7 @@ pub struct Task {
     pub links: Vec<TaskLink>,
 }
 
-/// 登録に必要なのはタイトルだけ。親を指定しなければ未分類に入る。
+/// 登録に必要なのはタイトルだけ。親を指定しなければ「その他」に入る。
 #[derive(Debug, Default, Deserialize)]
 pub struct NewTask {
     pub title: String,
@@ -99,7 +114,7 @@ pub struct NewTask {
     pub parent_id: Option<i64>,
     #[serde(default)]
     pub note: Option<String>,
-    /// 親なしのとき、未分類（true, 既定）かタスク一覧（false）か
+    /// 親なしのとき、「その他」（true, 既定）かタスク一覧（false）か
     #[serde(default)]
     pub inbox: Option<bool>,
 }
@@ -138,6 +153,9 @@ pub struct TaskPatch {
     /// 担当（自分・他の人）
     #[serde(default)]
     pub kind: Option<TaskKind>,
+    /// 種類（タスク・改善・Q&A）
+    #[serde(default)]
+    pub category: Option<TaskCategory>,
 }
 
 /// タグと、それが付いているタスクの数
@@ -166,7 +184,7 @@ pub enum Placement {
     Before { ref_id: i64 },
     /// ref_id の後ろに（並びを保って）
     After { ref_id: i64 },
-    /// 親の子の末尾か、最上位（未分類・タスク）の末尾に
+    /// 親の子の末尾か、最上位（「その他」・タスク）の末尾に
     Into {
         #[serde(default)]
         parent_id: Option<i64>,
@@ -175,7 +193,7 @@ pub enum Placement {
     },
 }
 
-/// 移動先。parent_id が None のときは inbox で未分類かタスク一覧のどちらの最上位かを選ぶ。
+/// 移動先。parent_id が None のときは inbox で「その他」かタスク一覧のどちらの最上位かを選ぶ。
 #[derive(Debug, Default, Deserialize)]
 pub struct MoveTarget {
     #[serde(default)]
@@ -207,6 +225,9 @@ mod tests {
         }
         for k in TaskKind::ALL {
             assert_eq!(TaskKind::parse(k.as_str()), Some(*k));
+        }
+        for c in TaskCategory::ALL {
+            assert_eq!(TaskCategory::parse(c.as_str()), Some(*c));
         }
     }
 

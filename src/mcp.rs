@@ -14,7 +14,9 @@ use crate::error::AppResult;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::model::{MoveTarget, NewTask, Placement, Task, TaskKind, TaskPatch, TaskStatus};
+use crate::model::{
+    MoveTarget, NewTask, Placement, Task, TaskCategory, TaskKind, TaskPatch, TaskStatus,
+};
 use crate::service::analysis_service::{self, Pace, Tree};
 use crate::service::review_service::{self, ReviewInput, ReviewReason};
 use crate::service::work_service::{self, Allocation, SaveDay, SettingsPatch};
@@ -26,13 +28,13 @@ use crate::service::{
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "個人の工数管理アプリ my_todo のタスクを扱う。\
-タスクは木構造で、最上位は「タスク」（線表に載る）と「未分類」（とりあえず書き留める置き場）に分かれる。\
+タスクは木構造で、最上位は「タスク」（線表に載る）と「その他」（線表に出さないタスクの置き場。思いついたことの書き留め・期間を決めない改善や Q&A など）に分かれる。\
 日付はすべて YYYY-MM-DD、時間はすべて時間（hours）。工数は 1 日の勤務時間をタスクごとの割合で 0.5 時間刻みに振り分けて記録する。\
 変更は画面の Ctrl+Z（または undo ツール）で元に戻せる。\
 まず get_overview で全体（今日すること・要確認・遅れ）をつかみ、詳しくは get_task・list_tasks で掘る。\
 「今日やること」は get_today（画面の「今日すること」）か get_schedule（今週・来週まで）、\
 気になる点は get_alerts（画面の「要確認」）、工数の振り返りは get_work_summary と list_reviews。\
-思いついた ToDo は add_todo（既定で未分類に入る）を使う。";
+思いついた ToDo は add_todo（既定で「その他」に入る）を使う。";
 
 pub fn run(conn: &Connection) -> AppResult<()> {
     let stdin = std::io::stdin();
@@ -172,6 +174,7 @@ fn str_list(items: &[&'static str]) -> Value {
 fn task_fields() -> serde_json::Map<String, Value> {
     let statuses: Vec<&str> = TaskStatus::ALL.iter().map(|s| s.as_str()).collect();
     let kinds: Vec<&str> = TaskKind::ALL.iter().map(|s| s.as_str()).collect();
+    let categories: Vec<&str> = TaskCategory::ALL.iter().map(|s| s.as_str()).collect();
     let v = json!({
         "title": { "type": "string", "description": "タイトル" },
         "status": { "type": "string", "enum": statuses, "description": "todo=未着手 / doing=作業中 / done=完了" },
@@ -184,6 +187,7 @@ fn task_fields() -> serde_json::Map<String, Value> {
         "estimate_hours": { "type": ["number", "null"], "description": "見積もり（時間）" },
         "progress": { "type": ["integer", "null"], "minimum": 0, "maximum": 100, "description": "進捗（何 % 終わったか。0〜100。工数の消化率とは別）" },
         "kind": { "type": "string", "enum": kinds, "description": "self=自分の作業 / external=他の人の作業（線表に置くだけ）" },
+        "category": { "type": "string", "enum": categories, "description": "種類：task=タスク（既定） / improvement=改善（すでにあるものを良くする・直す） / qa=Q&A（問い合わせへの対応）。子を作ると親の種類を引き継ぐ" },
     });
     as_object(v)
 }
@@ -204,7 +208,7 @@ fn add_props() -> serde_json::Map<String, Value> {
         "parent_id".into(),
         json!({ "type": "integer", "description": "親タスクの id。指定するとその子になる" }),
     );
-    m.insert("to_tasks".into(), json!({ "type": "boolean", "description": "true なら未分類ではなくタスク（線表）の最上位に入れる。既定 false" }));
+    m.insert("to_tasks".into(), json!({ "type": "boolean", "description": "true なら「その他」ではなくタスク（線表）の最上位に入れる。既定 false" }));
     m
 }
 
@@ -272,13 +276,14 @@ impl Tool {
             ),
             Tool::ListTasks => (
                 "タスクの一覧",
-                "タスクを絞り込んで一覧する（画面と同じ順：線表 → 未分類、木の順）。既定では完了を除く。各タスクに進捗・遅れ/進み・知らせ・依存先が付く。",
+                "タスクを絞り込んで一覧する（画面と同じ順：線表 → 「その他」、木の順）。既定では完了を除く。各タスクに進捗・遅れ/進み・知らせ・依存先が付く。",
                 json!({ "type": "object", "properties": {
                     "query": { "type": "string", "description": "タイトル・メモ・次の予定・タグ・Jira キーに含まれる語（空白区切りですべて含む）" },
                     "status": { "type": "array", "items": { "type": "string", "enum": ["todo", "doing", "done"] }, "description": "状態で絞る" },
                     "tag": { "type": "string", "description": "このタグが自分か祖先に付いているもの" },
-                    "section": { "type": "string", "enum": ["all", "tasks", "inbox"], "description": "tasks=線表 / inbox=未分類。既定 all" },
+                    "section": { "type": "string", "enum": ["all", "tasks", "inbox"], "description": "tasks=線表 / inbox=「その他」。既定 all" },
                     "kind": { "type": "string", "enum": ["self", "external"], "description": "self=自分の作業 / external=他の人の作業" },
+                    "category": { "type": "string", "enum": ["task", "improvement", "qa"], "description": "種類で絞る" },
                     "parent_id": { "type": "integer", "description": "このタスクの子孫だけ" },
                     "leaf_only": { "type": "boolean", "description": "子のないタスクだけ" },
                     "alert": { "type": "string", "enum": str_list(&AlertKind::ALL.iter().map(|a| a.as_str()).collect::<Vec<_>>()), "description": "この知らせがあるものだけ" },
@@ -323,7 +328,7 @@ impl Tool {
             ),
             Tool::GetWorkSummary => (
                 "期間の工数のまとめ",
-                "期間の日ごとの勤務時間、タスクごと・最上位のタスクごと・タグごとの合計、平日で勤務時間を記録していない日。task_id を指定するとそのタスク（子孫を含む）の日ごとの工数。",
+                "期間の日ごとの勤務時間、タスクごと・最上位のタスクごと・種類（タスク・改善・Q&A）ごと・タグごとの合計、平日で勤務時間を記録していない日。task_id を指定するとそのタスク（子孫を含む）の日ごとの工数。",
                 {
                     let mut s = range_props("期間");
                     s["properties"]["task_id"] =
@@ -353,7 +358,7 @@ impl Tool {
             ),
             Tool::AddTodo => (
                 "ToDo を追加",
-                "タスクを追加する。必須はタイトルだけ。既定では未分類に入る。",
+                "タスクを追加する。必須はタイトルだけ。既定では「その他」に入る。",
                 json!({ "type": "object", "properties": add_props(), "required": ["title"] }),
                 json!({}),
             ),
@@ -1075,10 +1080,12 @@ fn work_summary(conn: &Connection, args: &Value) -> ToolResult {
     let mut by_root: HashMap<i64, i64> = HashMap::new();
     let mut by_tag: HashMap<String, i64> = HashMap::new();
     let mut by_date: HashMap<&str, i64> = HashMap::new();
+    let mut by_category: HashMap<TaskCategory, i64> = HashMap::new();
     for e in &entries {
         *by_task.entry(e.task_id).or_default() += e.minutes;
         *by_date.entry(e.date.as_str()).or_default() += e.minutes;
         if let Some(t) = tree.by_id.get(&e.task_id) {
+            *by_category.entry(t.category).or_default() += e.minutes;
             *by_root.entry(root(&tree, t).id).or_default() += e.minutes;
             // タグは自分と祖先に付いたものをまとめて 1 回ずつ数える
             let mut tags: HashSet<String> = HashSet::new();
@@ -1116,6 +1123,9 @@ fn work_summary(conn: &Connection, args: &Value) -> ToolResult {
         "allocated_hours": hours(total),
         "by_task": ranked(&by_task),
         "by_top_task": ranked(&by_root),
+        "by_category": TaskCategory::ALL.iter().map(|c| json!({
+            "category": c, "hours": hours(by_category.get(c).copied().unwrap_or(0))
+        })).collect::<Vec<_>>(),
         "by_tag": tags.iter().map(|(n, m)| json!({ "tag": n, "hours": hours(*m) })).collect::<Vec<_>>(),
     });
     if filter.is_some() {
@@ -1181,6 +1191,12 @@ fn list_tasks(conn: &Connection, args: &Value) -> ToolResult {
         Some(k) => Some(TaskKind::parse(k).ok_or_else(|| format!("kind が正しくありません: {k}"))?),
         None => None,
     };
+    let category = match arg_str(args, "category") {
+        Some(c) => Some(
+            TaskCategory::parse(c).ok_or_else(|| format!("category が正しくありません: {c}"))?,
+        ),
+        None => None,
+    };
     let alert = match arg_str(args, "alert") {
         Some(a) => {
             Some(AlertKind::parse(a).ok_or_else(|| format!("alert が正しくありません: {a}"))?)
@@ -1218,6 +1234,9 @@ fn list_tasks(conn: &Connection, args: &Value) -> ToolResult {
             continue;
         }
         if kind.is_some_and(|k| k != t.kind) {
+            continue;
+        }
+        if category.is_some_and(|c| c != t.category) {
             continue;
         }
         if leaf_only && !ix.tree.children(t.id).is_empty() {
@@ -1304,7 +1323,7 @@ fn pace_str(p: Pace) -> &'static str {
     }
 }
 
-/// 画面と同じ見え方の順に並べる：線表のタスク → 未分類のタスク。それぞれ木の順（親のすぐ後にその子）
+/// 画面と同じ見え方の順に並べる：線表のタスク → 「その他」のタスク。それぞれ木の順（親のすぐ後にその子）
 fn tree_order(tasks: &[Task]) -> Vec<&Task> {
     let mut children: HashMap<Option<i64>, Vec<&Task>> = HashMap::new();
     for t in tasks {
@@ -1325,7 +1344,7 @@ fn tree_order(tasks: &[Task]) -> Vec<&Task> {
     }
     let mut out = Vec::with_capacity(tasks.len());
     let roots = children.get(&None).cloned().unwrap_or_default();
-    // 線表（is_inbox = false）を先に、未分類を後に
+    // 線表（is_inbox = false）を先に、「その他」を後に
     for inbox in [false, true] {
         for t in roots.iter().filter(|t| t.is_inbox == inbox) {
             walk(t, &children, &mut out);
@@ -1523,6 +1542,7 @@ impl<'a> TaskIndex<'a> {
             "path": parents.join(" › "),
             "section": if self.root(t).is_inbox { "inbox" } else { "tasks" },
             "kind": t.kind,
+            "category": t.category,
             "status": t.status,
             "tags": t.tags,
             "planned_start": t.planned_start,
@@ -1731,7 +1751,7 @@ mod tests {
         assert!(tags["structuredContent"]["tags"].is_array());
     }
 
-    /// 一覧は画面と同じ順（線表 → 未分類、木の順）
+    /// 一覧は画面と同じ順（線表 → 「その他」、木の順）
     #[test]
     fn list_tasks_follows_screen_order() {
         let conn = db::open_in_memory().unwrap();
@@ -1740,9 +1760,9 @@ mod tests {
                 .as_i64()
                 .unwrap()
         };
-        add(json!({ "title": "未分類1" }));
+        add(json!({ "title": "その他1" }));
         let p = add(json!({ "title": "線表1", "to_tasks": true }));
-        add(json!({ "title": "未分類2" }));
+        add(json!({ "title": "その他2" }));
         add(json!({ "title": "線表1の子", "parent_id": p }));
         add(json!({ "title": "線表2", "to_tasks": true }));
         let r = tool(&conn, "list_tasks", json!({}));
@@ -1754,7 +1774,7 @@ mod tests {
             .collect();
         assert_eq!(
             titles,
-            ["線表1", "線表1の子", "線表2", "未分類1", "未分類2"]
+            ["線表1", "線表1の子", "線表2", "その他1", "その他2"]
         );
     }
 
@@ -1954,6 +1974,20 @@ mod tests {
             s["days"],
             json!([{ "date": "2026-11-30", "hours": 4.0 }, { "date": "2026-12-01", "hours": 6.0 }])
         );
+        // 種類ごとの合計：P と C を Q&A にすると、その分が Q&A に入る
+        tool(&conn, "update_task", json!({ "id": p, "category": "qa" }));
+        tool(&conn, "update_task", json!({ "id": c, "category": "qa" }));
+        let r = tool(
+            &conn,
+            "get_work_summary",
+            json!({ "from": "2026-11-30", "to": "2026-12-02" }),
+        );
+        let cats = &r["structuredContent"]["by_category"];
+        assert_eq!(cats[0], json!({ "category": "task", "hours": 4.0 }));
+        assert_eq!(cats[2], json!({ "category": "qa", "hours": 10.0 }));
+        let r = tool(&conn, "list_tasks", json!({ "category": "qa" }));
+        assert_eq!(r["structuredContent"]["total"], 2);
+        assert_eq!(r["structuredContent"]["tasks"][0]["category"], "qa");
         let r = tool(
             &conn,
             "get_work_summary",

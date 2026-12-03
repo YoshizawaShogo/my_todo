@@ -1,4 +1,4 @@
-//! ユーザーごとの設定ファイル。最近開いたデータベースの一覧を覚える。
+//! ユーザーごとの設定ファイル。最近開いたデータベースの一覧と、読むだけで表示する他の人のファイルを覚える。
 //!
 //! 場所：Windows は %APPDATA%\my_todo\config.json、それ以外は
 //! $XDG_CONFIG_HOME/my_todo/config.json（なければ ~/.config/my_todo/config.json）。
@@ -16,6 +16,15 @@ pub struct Config {
     /// 最近開いたデータベース（新しい順）
     #[serde(default)]
     pub recent_dbs: Vec<PathBuf>,
+    /// 線表に並べて表示する他の人のデータベース（読むだけ）。名前は見る側で付ける
+    #[serde(default)]
+    pub peers: Vec<Peer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Peer {
+    pub name: String,
+    pub path: PathBuf,
 }
 
 fn config_path() -> Option<PathBuf> {

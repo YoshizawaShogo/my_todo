@@ -14,7 +14,7 @@ let GANTT_DAYS = 42; // 表示する日数。縮尺で変わる
 const gantt = {
   start: null, // 表示開始日（月曜, YYYY-MM-DD）
   scale: "weeks", // GANTT_SCALES のキー
-  filter: { text: "", tags: [], hideDone: false, mineOnly: false, ...load_json("gantt_filter", {}) },
+  filter: { text: "", tags: [], hideDone: false, ...load_json("gantt_filter", {}) },
   matched: new Set(), // 絞り込み条件に合う id
   shown: new Set(), // 出す id（条件に合うものと、その祖先）
   pinned: new Set(), // 絞り込み中に追加したタスク（条件に合わなくても、絞り込みを変えるまで出しておく）
@@ -105,9 +105,8 @@ function setup_gantt() {
     }
   });
   $("gfilter_hide_done").addEventListener("change", (ev) => { gantt.filter.hideDone = ev.target.checked; save_gantt_filter(); });
-  $("gfilter_mine_only").addEventListener("change", (ev) => { gantt.filter.mineOnly = ev.target.checked; save_gantt_filter(); });
   $("gfilter_clear").addEventListener("click", () => {
-    gantt.filter = { text: "", tags: [], hideDone: gantt.filter.hideDone, mineOnly: gantt.filter.mineOnly };
+    gantt.filter = { text: "", tags: [], hideDone: gantt.filter.hideDone };
     save_gantt_filter();
   });
 }
@@ -243,16 +242,18 @@ function gantt_matches(task) {
 function compute_gantt_filter() {
   gantt.matched = new Set(state.tasks.filter(gantt_matches).map((t) => t.id));
   gantt.shown = new Set();
-  const walk = (t) => {
+  // 「表示する人」で自分・他の人の担当を外したら、線表から隠す（「その他」はいつも出す）
+  const walk = (t, onGantt) => {
     let childShown = false;
-    for (const c of children_of(t.id)) childShown = walk(c) || childShown;
-    const hidden = (gantt.filter.hideDone && t.status === "done") || (gantt.filter.mineOnly && t.kind === "external");
+    for (const c of children_of(t.id)) childShown = walk(c, onGantt) || childShown;
+    const hidden = (gantt.filter.hideDone && t.status === "done") || (onGantt && people_hides(t));
     const self = (gantt.matched.has(t.id) && !hidden) || gantt.pinned.has(t.id);
     const show = self || childShown;
     if (show) gantt.shown.add(t.id);
     return show;
   };
-  for (const key of ["root", "inbox"]) children_of(key).forEach(walk);
+  children_of("root").forEach((t) => walk(t, true));
+  children_of("inbox").forEach((t) => walk(t, false));
 }
 
 /// 絞り込みの条件に合わないのに、追加したばかりなので出しているタスクか
@@ -334,7 +335,7 @@ function render_gantt_filter() {
   $("gfilter_hide_done").checked = gantt.filter.hideDone;
   $("legend_progress").hidden = !gantt.filter.hideDone; // イナズマ線の凡例は、線を出すときだけ
   render_load_legend();
-  $("gfilter_mine_only").checked = Boolean(gantt.filter.mineOnly);
+  render_people_button();
   $("gfilter_clear").hidden = !gantt_filter_active();
 }
 
@@ -473,16 +474,18 @@ function render_gantt() {
     if (r.add) rowsEl.append(gantt_add_row(r, width));
     else rowsEl.append(gantt_row(r, ctx));
   }
-  // タスクが 1 件もないときは案内の行を出し、ここをドロップ先にする
-  if (!rows.length) {
+  // タスクが 1 件もないときは案内の行を出し、ここをドロップ先にする（自分を表示していないときは出さない）
+  if (!rows.length && people.shown.self) {
     const empty = el("div", { class: "gantt_row empty_row" },
       el("div", { class: "gantt_name" },
-        el("span", { class: "empty_hint" }, gantt_filter_active() ? "条件に合うタスクはありません" : "未分類からドラッグするか、➕ 追加でタスクを作る")),
+        el("span", { class: "empty_hint" }, gantt_filter_active() ? "条件に合うタスクはありません" : "「その他」からドラッグするか、➕ 追加でタスクを作る")),
       el("div", { class: "gantt_track", style: `width:${width}px` }));
     attach_group_drop(empty, "root");
     rowsEl.append(empty);
   }
 
+  // 他の人の行（読むだけ）は自分の行の下に、人ごとに並べる
+  const peerDrawn = append_peer_rows(rowsEl, ctx);
   const grid = el("div", { class: "gantt_grid" }, header, bg, rowsEl);
   const scroll = $("gantt");
   const keepLeft = scroll.scrollLeft, keepTop = scroll.scrollTop;
@@ -490,8 +493,9 @@ function render_gantt() {
   scroll.scrollLeft = keepLeft;
   scroll.scrollTop = keepTop;
   draw_dependency_arrows(grid, rowsEl, ctx);
+  draw_peer_dependency_arrows(grid, rowsEl, ctx, peerDrawn);
   // イナズマ線は矢印より上に描く（線は押せないので、矢印のクリックは邪魔しない）
-  if (gantt.filter.hideDone) draw_progress_line(grid, rowsEl, ctx);
+  if (gantt.filter.hideDone) draw_progress_line(grid, rowsEl, ctx, peerDrawn);
   render_inbox_pane();
 }
 
@@ -505,11 +509,11 @@ function work_days(span) {
 }
 
 /// 進捗の位置。進捗は平日の数で割り振る（例：平日 10 日で 30% なら 3 平日目の終わり）。
-/// 遅れ・進みの判定はサーバー（info(t).pace）のものを使う
-function progress_geometry(t, span, ctx) {
+/// 遅れ・進みの判定はサーバー（info(t).pace）のものを使う。他の人の行は inf にその人の判定を渡す
+function progress_geometry(t, span, ctx, inf = info(t)) {
   const days = work_days(span);
   const n = days.length;
-  const pct = info(t).progress.percent;
+  const pct = inf.progress.percent;
   const k = (pct / 100) * n; // こなした平日の数
   const x_at = (v) => {
     if (v <= 0) return ctx.x_of(days[0]);
@@ -517,7 +521,7 @@ function progress_geometry(t, span, ctx) {
     const i = Math.floor(v);
     return ctx.x_of(days[i]) + (v - i) * GANTT_DAY_W;
   };
-  const pace = info(t).pace;
+  const pace = inf.pace;
   return { x: x_at(k), k, n, days, state: pace === "behind" || pace === "ahead" ? pace : "on", x_at };
 }
 
@@ -534,8 +538,8 @@ function progress_at_x(geo, x, ctx) {
 const PROGRESS_STATE_LABEL = { behind: "遅れ", ahead: "進んでいる", on: "予定どおり" };
 
 /// 今日の線を、行ごとに進捗の位置まで折った線（イナズマ線）にする。遅れは赤で左へ、進みは緑で右へ折れる。
-/// 予定どおりの行・バーのない行は今日のまま
-function draw_progress_line(grid, rowsEl, ctx) {
+/// 予定どおりの行・バーのない行は今日のまま。他の人の行（peerDrawn）も同じように折る
+function draw_progress_line(grid, rowsEl, ctx, peerDrawn = []) {
   if (ctx.today < ctx.start || ctx.today > ctx.end) return;
   const todayX = ctx.x_of(ctx.today) + GANTT_DAY_W / 2;
   const height = rowsEl.offsetHeight;
@@ -556,17 +560,25 @@ function draw_progress_line(grid, rowsEl, ctx) {
     if (to > y) line(`${todayX},${y} ${todayX},${to}`, "on");
     y = to;
   };
-  for (const r of rowsEl.querySelectorAll(".gantt_row[data-task_id]")) {
-    const t = state.byId.get(Number(r.dataset.task_id));
-    const span = t && info(t).pace_span;
-    const geo = span && progress_geometry(t, span, ctx);
+  const peerRow = (key) => {
+    const i = key.lastIndexOf("#");
+    const d = peerDrawn.find((x) => x.path === key.slice(0, i));
+    const id = Number(key.slice(i + 1));
+    return d && d.byId.has(id) ? { t: d.byId.get(id), inf: d.pinfo.get(id) } : null;
+  };
+  for (const r of rowsEl.querySelectorAll(".gantt_row[data-task_id], .gantt_row[data-peer_key]")) {
+    const hit = r.dataset.peer_key ? peerRow(r.dataset.peer_key) : { t: state.byId.get(Number(r.dataset.task_id)), inf: null };
+    const t = hit?.t;
+    const inf = t && (hit.inf || info(t));
+    const span = inf && inf.pace_span;
+    const geo = span && progress_geometry(t, span, ctx, inf);
     if (!geo || geo.state === "on") continue;
     const top = r.offsetTop, bottom = r.offsetTop + r.offsetHeight;
     straight(top);
     const x = Math.max(0, Math.min(ctx.width, geo.x));
     const spike = line(`${todayX},${top} ${x},${(top + bottom) / 2} ${todayX},${bottom}`, geo.state);
     const title = svg("title");
-    title.textContent = `${t.title}：${PROGRESS_STATE_LABEL[geo.state]}（進捗 ${info(t).progress.percent}%）`;
+    title.textContent = `${t.title}：${PROGRESS_STATE_LABEL[geo.state]}（進捗 ${inf.progress.percent}%）`;
     spike.append(title);
     y = bottom;
   }
@@ -692,7 +704,7 @@ function draw_dependency_arrows(grid, rowsEl, ctx) {
   grid.append(layer);
 }
 
-/// バーの端の外側の丸。ほかの行（線表・未分類）へドラッグして離すと、依存関係をつなぐ
+/// バーの端の外側の丸。ほかの行（線表・「その他」）へドラッグして離すと、依存関係をつなぐ
 function dep_dot(t, side) {
   const dot = el("span", {
     class: `dep_dot ${side}`,
@@ -757,8 +769,8 @@ function dep_dot(t, side) {
   return dot;
 }
 
-// ---------- 未分類ペイン ----------
-/// 線表の下に、未分類のタスクを木のまま並べる。行をドラッグして線表へ移せる
+// ---------- 「その他」ペイン ----------
+/// 線表の下に、「その他」のタスクを木のまま並べる。行をドラッグして線表へ移せる
 function render_inbox_pane() {
   const list = $("inbox_list");
   const roots = children_of("inbox").filter(gantt_visible);
@@ -776,7 +788,7 @@ function render_inbox_pane() {
   if (pendingAdd && pendingAdd.key === "inbox") rows.push(inbox_add_row(0));
   if (!rows.length) {
     rows.push(el("p", { class: "empty_hint" },
-      gantt_filter_active() ? "条件に合う未分類のタスクはありません" : "未分類のタスクはありません。思いついたことは / キーでここに入れておけます"));
+      gantt_filter_active() ? "条件に合う「その他」のタスクはありません" : "「その他」のタスクはありません。思いついたことは / キーでここに入れておけます"));
   }
   list.replaceChildren(...rows);
 }
@@ -811,6 +823,7 @@ function inbox_row(t, depth, hasKids) {
   row.append(twisty, check, label,
     ...pinned_note(t),
     ...kind_badge(t),
+    ...category_badge(t),
     ...estimate_badge(t),
     ...link_mark(t),
     ...tag_chips(t.tags, (n) => gantt.filter.tags.some((x) => same_tag(x, n)), toggle_gantt_tag, t.id),
@@ -855,6 +868,7 @@ function gantt_row(r, ctx) {
     twisty, check, label,
     ...pinned_note(t),
     ...kind_badge(t),
+    ...category_badge(t),
     ...estimate_badge(t),
     ...link_mark(t),
     ...tag_chips(t.tags, (n) => gantt.filter.tags.some((x) => same_tag(x, n)), toggle_gantt_tag, t.id),

@@ -255,6 +255,31 @@ pub fn record_sent(
     Ok(())
 }
 
+/// 送った記録（日付, 課題, 分, worklog の id）。照合に使う
+pub fn sent_records(conn: &Connection) -> ServiceResult<Vec<(String, String, i64, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT work_date, issue_key, minutes, worklog_id FROM jira_worklog ORDER BY issue_key, work_date",
+    )?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 照合で Jira 側の時間が違っていたとき、記録を Jira の値に合わせる（下書きで手元の値との違いが出て、送り直せる）
+pub fn correct_sent_minutes(
+    conn: &Connection,
+    work_date: &str,
+    issue_key: &str,
+    minutes: i64,
+) -> ServiceResult<()> {
+    conn.execute(
+        "UPDATE jira_worklog SET minutes = ?3 WHERE work_date = ?1 AND issue_key = ?2",
+        params![work_date, issue_key, minutes],
+    )?;
+    Ok(())
+}
+
 /// Jira 側で削除したので記録も消す
 pub fn forget_sent(conn: &Connection, work_date: &str, issue_key: &str) -> ServiceResult<()> {
     conn.execute(

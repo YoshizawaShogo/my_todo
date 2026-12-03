@@ -127,8 +127,8 @@ function draw_alert_panel(g) {
         },
       }, el("span", { class: "name" }, `${short_date(p.start)}〜${short_date(p.end)}`),
         el("span", { class: "note" }, `${fmt_hours(p.total_min)} ／ 入るのは ${fmt_hours(p.capacity_min)}（${p.tasks.length} 件）`))))),
-    section("見積もりなし", "自分の未完了のタスク（未分類も含む。見積もる癖をつけるため）", g.no_estimate.map((t) => task_item(t,
-      t.planned_end ? `〜${short_date(t.planned_end)}` : t.planned_start ? `${short_date(t.planned_start)}〜` : t.is_inbox && t.parent_id === null ? "未分類" : ""))),
+    section("見積もりなし", "自分の未完了のタスク（「その他」も含む。見積もる癖をつけるため）", g.no_estimate.map((t) => task_item(t,
+      t.planned_end ? `〜${short_date(t.planned_end)}` : t.planned_start ? `${short_date(t.planned_start)}〜` : t.is_inbox && t.parent_id === null ? "その他" : ""))),
     section("工数の記録漏れ", "今週の過ぎた平日で勤務時間が未記録", g.unrecorded.map((d) => el("li", {},
       el("button", {
         type: "button",
