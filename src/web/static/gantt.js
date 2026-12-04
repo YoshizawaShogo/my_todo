@@ -14,7 +14,7 @@ let GANTT_DAYS = 42; // 表示する日数。縮尺で変わる
 const gantt = {
   start: null, // 表示開始日（月曜, YYYY-MM-DD）
   scale: "weeks", // GANTT_SCALES のキー
-  filter: { text: "", tags: [], hideDone: false, ...load_json("gantt_filter", {}) },
+  filter: { text: "", tags: [], categories: [], hideDone: false, ...load_json("gantt_filter", {}) },
   matched: new Set(), // 絞り込み条件に合う id
   shown: new Set(), // 出す id（条件に合うものと、その祖先）
   pinned: new Set(), // 絞り込み中に追加したタスク（条件に合わなくても、絞り込みを変えるまで出しておく）
@@ -62,6 +62,7 @@ function gantt_reset() {
 }
 
 function setup_gantt() {
+  setup_legend();
   setup_load_legend();
   $("gantt_scale").replaceChildren(...Object.entries(GANTT_SCALES).map(([key, sc]) =>
     el("button", {
@@ -106,7 +107,7 @@ function setup_gantt() {
   });
   $("gfilter_hide_done").addEventListener("change", (ev) => { gantt.filter.hideDone = ev.target.checked; save_gantt_filter(); });
   $("gfilter_clear").addEventListener("click", () => {
-    gantt.filter = { text: "", tags: [], hideDone: gantt.filter.hideDone };
+    gantt.filter = { text: "", tags: [], categories: [], hideDone: gantt.filter.hideDone };
     save_gantt_filter();
   });
 }
@@ -118,7 +119,7 @@ function save_gantt_filter() {
 }
 
 function gantt_filter_active() {
-  return gantt.filter.text.trim() !== "" || gantt.filter.tags.length > 0;
+  return gantt.filter.text.trim() !== "" || gantt.filter.tags.length > 0 || gantt.filter.categories.length > 0;
 }
 
 function toggle_gantt_tag(name) {
@@ -226,6 +227,7 @@ function setup_trash() {
 // ---------- 絞り込み ----------
 function gantt_matches(task) {
   const f = gantt.filter;
+  if (f.categories.length && !f.categories.includes(task.category)) return false;
   if (f.tags.length) {
     const tags = inherited_tags(task);
     if (!f.tags.some((n) => tags.some((t) => same_tag(t, n)))) return false;
@@ -281,6 +283,16 @@ function render_load_legend() {
   }
 }
 
+function setup_legend() {
+  const panel = $("legend_panel");
+  $("legend_button").addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    panel.hidden = !panel.hidden;
+  });
+  panel.addEventListener("click", (ev) => ev.stopPropagation());
+  document.addEventListener("click", () => { panel.hidden = true; });
+}
+
 function setup_load_legend() {
   const panel = $("load_panel");
   $("legend_load").addEventListener("click", (ev) => {
@@ -329,14 +341,28 @@ function gantt_visible(t) {
 }
 
 function render_gantt_filter() {
-  $("gfilter_tags").replaceChildren(...tag_filter_buttons(() => gantt.filter.tags, toggle_gantt_tag));
+  // 種類（タスク・改善・Q&A）。一覧タブの「種類」と同じ。選ばなければすべて
+  $("gfilter_categories").replaceChildren(...Object.entries(CATEGORY_LABEL).map(([k, label]) => el("button", {
+    type: "button",
+    class: "chip" + (gantt.filter.categories.includes(k) ? " active" : ""),
+    onclick: () => { toggle_in(gantt.filter.categories, k); save_gantt_filter(); },
+  }, label)));
+  render_people_button();
+  $("gfilter_clear").hidden = !gantt_filter_active();
+  // 絞り込みは 1 行に収める。折り返すときは、並べるタグを減らす（残りは「ほかのタグ」から選べる）
+  const row = document.querySelector(".gantt_filter");
+  const wrapped = () => {
+    const lastEl = $("gfilter_clear").hidden ? $("people_button") : $("gfilter_clear");
+    return row.offsetParent !== null && lastEl.getBoundingClientRect().top >= $("gfilter_text").getBoundingClientRect().bottom;
+  };
+  for (let limit = TAG_FILTER_SHOW; limit >= 0; limit--) {
+    $("gfilter_tags").replaceChildren(...tag_filter_buttons(() => gantt.filter.tags, toggle_gantt_tag, limit));
+    if (!wrapped()) break;
+  }
   const input = $("gfilter_text");
   if (document.activeElement !== input) input.value = gantt.filter.text;
   $("gfilter_hide_done").checked = gantt.filter.hideDone;
-  $("legend_progress").hidden = !gantt.filter.hideDone; // イナズマ線の凡例は、線を出すときだけ
   render_load_legend();
-  render_people_button();
-  $("gfilter_clear").hidden = !gantt_filter_active();
 }
 
 // ---------- 期間 ----------
@@ -392,6 +418,21 @@ function fit_gantt_day_width() {
   GANTT_DAY_W = Math.max(sc.dayW, Math.floor((avail / GANTT_DAYS) * 100) / 100);
 }
 
+/// 自分の行の見出し（他の人を表示しているときだけ）。畳んでいれば true
+function own_section_header(rowsEl, rows, width) {
+  if (!people.shown.self || !people.list.some((p) => p.ok && peer_shown(p))) return false;
+  const key = "self#";
+  const closed = people.collapsed.has(key);
+  const count = rows.filter((r) => !r.add).length;
+  rowsEl.append(el("div", { class: "gantt_row peer_header own_header" },
+    el("div", { class: "gantt_name" },
+      el("span", { class: "twisty", onclick: () => { toggle_in_set(people.collapsed, key); render_gantt(); } }, closed ? "▸" : "▾"),
+      el("span", { class: "peer_name" }, "自分"),
+      el("span", { class: "peer_saved" }, closed ? `${count} 行を畳んでいます` : "")),
+    el("div", { class: "gantt_track", style: `width:${width}px` })));
+  return closed;
+}
+
 let ganttRenderPending = false;
 function render_gantt() {
   // バーをドラッグしている間は描き直さない（つかんでいる要素が消えてドラッグが途切れるため）。終わってから描き直す
@@ -411,6 +452,7 @@ function render_gantt() {
   const x_of = (ymd) => days_between(start, ymd) * GANTT_DAY_W;
   const ctx = { start, end, today, width, x_of };
   $("gantt_range").textContent = `${short_date(start)} 〜 ${short_date(end)}`;
+  $("gantt_today").classList.toggle("current", today >= start && today <= end);
 
   // 日付の見出しと背景（週末・週の区切り・今日の線）。縮尺が小さいときは週末・週の線を省き、月の線を引く
   const sc = gantt_scale();
@@ -470,16 +512,22 @@ function render_gantt() {
 
   const rowsEl = el("div", { class: "gantt_rows" });
   const rows = gantt_rows();
-  for (const r of rows) {
-    if (r.add) rowsEl.append(gantt_add_row(r, width));
-    else rowsEl.append(gantt_row(r, ctx));
+  // 他の人も表示しているときは、自分の行にも見出しを付けて畳めるようにする（下の他の人の行へすぐ行けるように）
+  const selfClosed = own_section_header(rowsEl, rows, width);
+  if (!selfClosed) {
+    for (const r of rows) {
+      if (r.add) rowsEl.append(gantt_add_row(r, width));
+      else rowsEl.append(gantt_row(r, ctx));
+    }
   }
   // タスクが 1 件もないときは案内の行を出し、ここをドロップ先にする（自分を表示していないときは出さない）
-  if (!rows.length && people.shown.self) {
+  if (!rows.length && people.shown.self && !selfClosed) {
+    // 案内の文は名前の欄に収まらないので、右の時間軸の側に出す
     const empty = el("div", { class: "gantt_row empty_row" },
       el("div", { class: "gantt_name" },
-        el("span", { class: "empty_hint" }, gantt_filter_active() ? "条件に合うタスクはありません" : "「その他」からドラッグするか、➕ 追加でタスクを作る")),
-      el("div", { class: "gantt_track", style: `width:${width}px` }));
+        el("span", { class: "empty_hint" }, gantt_filter_active() ? "条件に合うタスクはありません" : "タスクはまだありません")),
+      el("div", { class: "gantt_track", style: `width:${width}px` },
+        gantt_filter_active() ? "" : el("span", { class: "track_hint" }, "「その他」からここへドラッグするか、左上の ➕ 追加でタスクを作る")));
     attach_group_drop(empty, "root");
     rowsEl.append(empty);
   }
@@ -705,12 +753,16 @@ function draw_dependency_arrows(grid, rowsEl, ctx) {
 }
 
 /// バーの端の外側の丸。ほかの行（線表・「その他」）へドラッグして離すと、依存関係をつなぐ
+/// 他の人のタスク（t.peer がある）の丸からは、自分のタスクにだけつなげる（相手どうしはつながない）。
+/// 相手とのつながりは自分のメモとして自分のデータベースにだけ入れる（相手のファイルは変わらない）
 function dep_dot(t, side) {
+  const fromPeer = Boolean(t.peer);
   const dot = el("span", {
     class: `dep_dot ${side}`,
-    title: side === "right"
+    title: (side === "right"
       ? "ドラッグして、ほかのバーの左の丸（前）につなぐ（このタスクが終わってから、そのタスク）"
-      : "ドラッグして、ほかのバーの右の丸（後ろ）につなぐ（そのタスクが終わってから、このタスク）",
+      : "ドラッグして、ほかのバーの右の丸（後ろ）につなぐ（そのタスクが終わってから、このタスク）") +
+      (fromPeer ? "\n他の人のタスクとは、自分のタスクにだけつなげる（自分のメモ。相手のファイルは変わらない）" : ""),
   });
   dot.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
@@ -725,12 +777,17 @@ function dep_dot(t, side) {
     // つなげるのは「後ろ（右の丸）→ 前（左の丸）」だけ。運んでいる間は反対側の丸だけを出す
     const want = side === "right" ? "left" : "right";
     document.body.classList.add("dep_linking", `want_${want}`);
+    if (fromPeer) document.body.classList.add("dep_from_peer");
     dot.classList.add("dep_origin");
+    const originRow = dot.closest("[data-task_id], [data-peer_key]");
     let target = null;
     const dotAt = (e) => {
       const d = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(`.dep_dot.${want}`);
-      const row = d?.closest("[data-task_id]");
-      return d && row && Number(row.dataset.task_id) !== t.id ? d : null;
+      const row = d?.closest("[data-task_id], [data-peer_key]");
+      if (!d || !row || row === originRow) return null;
+      if (fromPeer && !row.dataset.task_id) return null; // 相手どうしはつながない
+      if (!fromPeer && row.dataset.task_id && Number(row.dataset.task_id) === t.id) return null;
+      return d;
     };
     const move = (e) => {
       const next = dotAt(e);
@@ -743,25 +800,34 @@ function dep_dot(t, side) {
       }
       if (next !== target) {
         target?.classList.remove("dep_dot_target");
-        target?.closest("[data-task_id]")?.classList.remove("dep_target");
+        target?.closest("[data-task_id], [data-peer_key]")?.classList.remove("dep_target");
         next?.classList.add("dep_dot_target");
-        next?.closest("[data-task_id]")?.classList.add("dep_target");
+        next?.closest("[data-task_id], [data-peer_key]")?.classList.add("dep_target");
         target = next;
       }
     };
     const up = (e) => {
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerup", up);
-      document.body.classList.remove("dep_linking", `want_${want}`);
+      document.body.classList.remove("dep_linking", `want_${want}`, "dep_from_peer");
       dot.classList.remove("dep_origin");
       temp?.remove();
       target?.classList.remove("dep_dot_target");
-      target?.closest("[data-task_id]")?.classList.remove("dep_target");
+      target?.closest("[data-task_id], [data-peer_key]")?.classList.remove("dep_target");
       const d = dotAt(e);
       if (!d) return;
-      const id = Number(d.closest("[data-task_id]").dataset.task_id);
-      if (side === "right") add_dependency(t.id, id);
-      else add_dependency(id, t.id);
+      const row = d.closest("[data-task_id], [data-peer_key]");
+      if (fromPeer) {
+        // 相手の右の丸から＝相手が先、自分が後
+        add_peer_dependency(Number(row.dataset.task_id), t.peer, t.id, side === "right" ? "post" : "pre");
+      } else if (row.dataset.peer_key) {
+        const key = row.dataset.peer_key, cut = key.lastIndexOf("#");
+        add_peer_dependency(t.id, key.slice(0, cut), Number(key.slice(cut + 1)), side === "right" ? "pre" : "post");
+      } else {
+        const id = Number(row.dataset.task_id);
+        if (side === "right") add_dependency(t.id, id);
+        else add_dependency(id, t.id);
+      }
     };
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerup", up);
@@ -946,7 +1012,7 @@ function gantt_row(r, ctx) {
   } else if (span.end) {
     mark(done ? "done" : overdue ? "overdue" : "", "◆", span.end, tip);
   } else if (span.start) {
-    // 終わりが決まっていない：開始から今日まで（未来の開始なら 1 日分）を薄く出す
+    // 開始予定日だけ決まっている：開始から今日まで（未来の開始なら 1 日分）を薄く出す
     const e = !done && today > span.start ? today : span.start;
     place(el("div", { class: `bar ${t.status} open_end` + alertClass + (t.kind === "external" ? " other" : "") + ` load_${info(t).load_level}`, title: tip + "\n終了予定日は未設定" + (alerts.late_start ? "\n開始予定日を過ぎています" : "") }), span.start, e);
   }

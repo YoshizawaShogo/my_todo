@@ -76,6 +76,19 @@ function draw_jira_connection() {
   if (document.activeElement !== jql) jql.value = jira.jql;
   const sf = $("jira_start_field");
   if (document.activeElement !== sf) sf.value = c.start_field || "";
+  // URL と PAT がそろうまで、Jira とやり取りするボタンは押せない
+  const why = jira_ready() ? "" : "上の「接続」で Jira の URL と PAT を設定すると使えます";
+  for (const id of ["jira_fetch", "jira_fields_compare", "jira_reconcile"]) {
+    $(id).disabled = !jira_ready();
+    $(id).title = why;
+  }
+  $("jira_test").disabled = !c.base_url;
+  if (jira.draft) draw_jira_draft();
+}
+
+/// Jira とやり取りできるか（URL と PAT がそろっている）
+function jira_ready() {
+  return Boolean(jira.config?.base_url && jira.config?.token_source);
 }
 
 // ---------- 日程・見積もりの同期 ----------
@@ -282,7 +295,7 @@ async function fetch_jira_issues() {
   } catch (e) {
     jira.issuesError = String(e);
   } finally {
-    $("jira_fetch").disabled = false;
+    $("jira_fetch").disabled = !jira_ready();
   }
   draw_jira_issues();
 }
@@ -293,7 +306,7 @@ function draw_jira_draft() {
   if (!d) return;
   const box = $("jira_draft");
   const pending = d.lines.filter((l) => l.action !== "unchanged");
-  $("jira_send").disabled = pending.length === 0;
+  $("jira_send").disabled = pending.length === 0 || !jira_ready();
   $("jira_send").textContent = pending.length ? `Jira に送信（${pending.length} 件）` : "送るものはありません";
 
   const result = (l) => jira.results?.find((r) => r.work_date === l.work_date && r.issue_key === l.issue_key);
@@ -407,7 +420,7 @@ async function reconcile_jira() {
     box.replaceChildren();
     return;
   } finally {
-    $("jira_reconcile").disabled = false;
+    $("jira_reconcile").disabled = !jira_ready();
   }
   draw_reconcile();
 }

@@ -19,7 +19,7 @@ pub struct Tree<'a> {
 }
 
 /// 期間（始まり・終わり）。どちらかがないこともある
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Span {
     pub start: Option<String>,
     pub end: Option<String>,
@@ -83,6 +83,115 @@ pub struct Dependency {
     pub post_id: i64,
     /// 順番が逆（pre が終わる予定より前に post を始める予定）
     pub broken: bool,
+}
+
+/// 順番が逆か（pre が終わる予定より前に post を始める予定）。どちらかが完了していれば問題にしない。
+/// 日付は依存関係で使う日付（dep_dates）。自分と他の人のタスクのように、別の木のタスクどうしでも使う
+fn order_broken(pre: &Task, a: &Span, post: &Task, b: &Span) -> bool {
+    if pre.status == TaskStatus::Done || post.status == TaskStatus::Done {
+        return false;
+    }
+    matches!((&a.end, &b.start), (Some(e), Some(s)) if s < e)
+}
+
+/// 他の人のタスクとの依存関係（自分のメモ）が、いまどうなっているか
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerLinkState {
+    /// 相手のタスクが見つかった
+    Ok,
+    /// 相手のファイルは読めたが、そのタスクがない（消した・番号が別のタスクに使われた）
+    Missing,
+    /// 相手のファイルをまだ読めていない・読めない
+    Unreadable,
+    /// 相手を「表示する人」から外した
+    NotListed,
+}
+
+/// 相手のファイルを読んだ結果（関係の状態を決めるために渡す）
+pub enum PeerSource<'a> {
+    NotListed,
+    Unreadable,
+    Loaded {
+        tasks: &'a [Task],
+        info: &'a [TaskInfo],
+    },
+}
+
+/// 画面に渡す、他の人のタスクとの依存関係
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PeerLinkView {
+    #[serde(flatten)]
+    pub link: PeerLinkRow,
+    pub state: PeerLinkState,
+    /// 相手のタスクの名前（見つかればいまの名前、なければ足したときの控え）
+    pub peer_title: String,
+    /// 順番が逆（見つかったときだけ判定する）
+    pub broken: bool,
+}
+
+/// 画面に渡す関係の中身（控えの名前と作った日時は peer_title・状態にまとめるので渡さない）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PeerLinkRow {
+    pub own_id: i64,
+    pub peer_path: String,
+    pub peer_task_id: i64,
+    pub own_side: crate::model::OwnSide,
+}
+
+/// 自分のタスクと他の人のタスクの関係それぞれについて、相手のタスクが見つかるか・順番が逆かを決める。
+/// 相手のタスクは番号と作った日時の両方が合うものだけを同じタスクとみなす
+pub fn peer_link_views<'a>(
+    own_tasks: &[Task],
+    links: Vec<super::peer_link_service::PeerLink>,
+    peer_of: impl Fn(&str) -> PeerSource<'a>,
+) -> Vec<PeerLinkView> {
+    use crate::model::OwnSide;
+    let tree = Tree::new(own_tasks);
+    links
+        .into_iter()
+        .filter_map(|l| {
+            let own = tree.by_id.get(&l.own_id).copied()?;
+            let row = PeerLinkRow {
+                own_id: l.own_id,
+                peer_path: l.peer_path.clone(),
+                peer_task_id: l.peer_task_id,
+                own_side: l.own_side,
+            };
+            let (state, title, broken) = match peer_of(&l.peer_path) {
+                PeerSource::NotListed => (PeerLinkState::NotListed, l.peer_title, false),
+                PeerSource::Unreadable => (PeerLinkState::Unreadable, l.peer_title, false),
+                PeerSource::Loaded { tasks, info } => {
+                    let hit = tasks
+                        .iter()
+                        .position(|t| t.id == l.peer_task_id && t.created_at == l.peer_created_at);
+                    match hit {
+                        None => (PeerLinkState::Missing, l.peer_title, false),
+                        Some(i) => {
+                            let peer = &tasks[i];
+                            let peer_dates = info
+                                .iter()
+                                .find(|x| x.id == peer.id)
+                                .map(|x| x.dep_dates.clone())
+                                .unwrap_or_default();
+                            let own_dates = tree.dep_dates(own);
+                            let broken = match l.own_side {
+                                OwnSide::Pre => order_broken(own, &own_dates, peer, &peer_dates),
+                                OwnSide::Post => order_broken(peer, &peer_dates, own, &own_dates),
+                            };
+                            (PeerLinkState::Ok, peer.title.clone(), broken)
+                        }
+                    }
+                }
+            };
+            Some(PeerLinkView {
+                link: row,
+                state,
+                peer_title: title,
+                broken,
+            })
+        })
+        .collect()
 }
 
 /// 画面の「要確認」と同じまとまり（タスクの id）
@@ -170,11 +279,13 @@ impl<'a> Tree<'a> {
     }
 
     /// バーにする期間：予定を優先し、なければ実績（着手日・完了日）で補う
+    /// バーにする期間：予定。予定がなければ、完了したタスクだけ実績（着手〜完了）。
+    /// 作業中・未着手で予定のないタスクには、着手日からバーを作らない（予定を決めていないのにバーが出ると紛らわしいため。次の予定 ▶ だけ出る）
     pub fn span_of(t: &Task) -> Span {
-        let start = t
-            .planned_start
-            .clone()
-            .or_else(|| t.started_at.as_ref().map(|s| s.chars().take(10).collect()));
+        let start = t.planned_start.clone().or_else(|| match t.status {
+            TaskStatus::Done => t.started_at.as_ref().map(|s| s.chars().take(10).collect()),
+            TaskStatus::Todo | TaskStatus::Doing => None,
+        });
         let end = t.planned_end.clone().or_else(|| match t.status {
             TaskStatus::Done => t
                 .completed_at
@@ -229,12 +340,7 @@ impl<'a> Tree<'a> {
 
     /// 順番が逆か。どちらかが完了していれば問題にしない
     pub fn dependency_broken(&self, pre: &Task, post: &Task) -> bool {
-        if pre.status == TaskStatus::Done || post.status == TaskStatus::Done {
-            return false;
-        }
-        let a = self.dep_dates(pre);
-        let b = self.dep_dates(post);
-        matches!((a.end, b.start), (Some(e), Some(s)) if s < e)
+        order_broken(pre, &self.dep_dates(pre), post, &self.dep_dates(post))
     }
 
     /// すべての依存関係
@@ -580,7 +686,7 @@ pub enum LoadLevel {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TaskInfo {
     pub id: i64,
-    /// バーにする期間（予定、なければ実績）
+    /// バーにする期間（予定。なければ完了したタスクだけ実績）
     pub span: Span,
     /// 依存関係で使う日付（日付のない親は子の範囲）
     pub dep_dates: Span,
@@ -654,14 +760,25 @@ pub fn unrecorded_this_week(conn: &Connection, today: &str) -> ServiceResult<Vec
     let (Some(mon), Some(yesterday)) = (monday_of(today), day_before(today)) else {
         return Ok(Vec::new());
     };
-    if yesterday < mon {
+    // 使い始める前の日は数えない（タスクを作った・勤務時間を記録した最初の日から）
+    let first_use: Option<String> = conn.query_row(
+        "SELECT MIN(d) FROM (SELECT MIN(substr(created_at, 1, 10)) AS d FROM task \
+         UNION ALL SELECT MIN(date) FROM work_day)",
+        [],
+        |r| r.get(0),
+    )?;
+    let Some(first_use) = first_use else {
+        return Ok(Vec::new());
+    };
+    let from = if first_use > mon { first_use } else { mon };
+    if yesterday < from {
         return Ok(Vec::new());
     }
-    let recorded: Vec<String> = work_service::list_days(conn, &mon, &yesterday)?
+    let recorded: Vec<String> = work_service::list_days(conn, &from, &yesterday)?
         .into_iter()
         .map(|d| d.date)
         .collect();
-    Ok(unrecorded_weekdays(&mon, &yesterday, &recorded))
+    Ok(unrecorded_weekdays(&from, &yesterday, &recorded))
 }
 
 /// 画面に渡すもの一式を作る
@@ -758,6 +875,32 @@ mod tests {
         );
     }
 
+    /// 予定のない作業中のタスクにはバーを作らない（着手日からバーにしない）。完了したら着手〜完了をバーにする
+    #[test]
+    fn span_uses_actual_dates_only_when_done() {
+        let conn = db::open_in_memory().unwrap();
+        let a = add(&conn, "A", None, TaskPatch::default());
+        let doing = TaskPatch {
+            status: Some(TaskStatus::Doing),
+            ..Default::default()
+        };
+        let t = ts::update_task(&conn, a, doing).unwrap();
+        assert_eq!(
+            Tree::span_of(&t),
+            Span {
+                start: None,
+                end: None
+            }
+        );
+        let done = TaskPatch {
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        };
+        let t = ts::update_task(&conn, a, done).unwrap();
+        let s = Tree::span_of(&t);
+        assert!(s.start.is_some() && s.end.is_some());
+    }
+
     #[test]
     fn progress_pace_and_alerts() {
         let conn = db::open_in_memory().unwrap();
@@ -811,6 +954,54 @@ mod tests {
     }
 
     #[test]
+    fn peer_links_state_and_order() {
+        use crate::model::OwnSide;
+        use crate::service::peer_link_service::PeerLink;
+        let own = db::open_in_memory().unwrap();
+        let peer = db::open_in_memory().unwrap();
+        let mine = add(&own, "自分", None, dates("2026-12-01", "2026-12-03"));
+        let theirs = add(&peer, "相手", None, dates("2026-12-02", "2026-12-05"));
+        let own_tasks = ts::list_tasks(&own).unwrap();
+        let pb = board(&peer, "2026-12-01").unwrap();
+        let created = pb.tasks[0].created_at.clone();
+        let link = |side, created_at: &str| PeerLink {
+            own_id: mine,
+            peer_path: "p".into(),
+            peer_task_id: theirs,
+            peer_created_at: created_at.into(),
+            peer_title: "控え".into(),
+            own_side: side,
+        };
+        let loaded = |_: &str| PeerSource::Loaded {
+            tasks: &pb.tasks,
+            info: &pb.info,
+        };
+        // 相手（12/5 まで）が先で自分（12/1 から）が後 → 順番が逆。名前はいまの名前
+        let v = peer_link_views(&own_tasks, vec![link(OwnSide::Post, &created)], loaded);
+        assert_eq!(
+            (v[0].state, v[0].broken, v[0].peer_title.as_str()),
+            (PeerLinkState::Ok, true, "相手")
+        );
+        // 自分（12/3 まで）が先で相手（12/2 から）が後 → これも逆
+        let v = peer_link_views(&own_tasks, vec![link(OwnSide::Pre, &created)], loaded);
+        assert!(v[0].broken);
+        // 作った日時が違えば別のタスク（番号の使い回し）とみなして「見つからない」。名前は控え
+        let v = peer_link_views(&own_tasks, vec![link(OwnSide::Post, "2000-01-01")], loaded);
+        assert_eq!(
+            (v[0].state, v[0].broken, v[0].peer_title.as_str()),
+            (PeerLinkState::Missing, false, "控え")
+        );
+        let v = peer_link_views(&own_tasks, vec![link(OwnSide::Post, &created)], |_| {
+            PeerSource::NotListed
+        });
+        assert_eq!(v[0].state, PeerLinkState::NotListed);
+        let v = peer_link_views(&own_tasks, vec![link(OwnSide::Post, &created)], |_| {
+            PeerSource::Unreadable
+        });
+        assert_eq!(v[0].state, PeerLinkState::Unreadable);
+    }
+
+    #[test]
     fn broken_dependency_and_overload() {
         let conn = db::open_in_memory().unwrap();
         let est = |m| TaskPatch {
@@ -836,6 +1027,23 @@ mod tests {
         let ia = b.info.iter().find(|i| i.id == a).unwrap();
         assert_eq!(ia.load_level, LoadLevel::Heavy); // 480 分 ≥ 太いの下限（既定 480 分）
         assert_eq!(b.alerts.broken_dependencies.len(), 1);
+        // 使い始めた日（タスクを作った日）より前は記録漏れに数えない
+        assert!(b.unrecorded_days.is_empty());
+        conn.execute(
+            "UPDATE task SET created_at = '2026-11-20T09:00:00+09:00'",
+            [],
+        )
+        .unwrap();
+        let b = board(&conn, "2026-12-01").unwrap();
         assert_eq!(b.unrecorded_days, ["2026-11-30"]);
+        conn.execute(
+            "UPDATE task SET created_at = '2026-12-01T09:00:00+09:00'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            unrecorded_this_week(&conn, "2026-12-03").unwrap(),
+            ["2026-12-01", "2026-12-02"]
+        );
     }
 }

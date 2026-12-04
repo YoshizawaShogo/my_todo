@@ -1,5 +1,5 @@
 "use strict";
-// 詳細タブ。過去も未来もすべてのタスクを表で出し、細かい条件で絞り込む。
+// 一覧タブ。過去も未来もすべてのタスクを表で出し、細かい条件で絞り込む。
 
 const LIST_DEFAULT = {
   text: "",
@@ -108,9 +108,9 @@ function match_date(t, f, today) {
   if (f.range === "none") return iv.length === 0;
   if (f.range === "overdue") {
     if (t.status === "done") return false;
-    // 予定なら終了予定日と次の予定で判定する（開始予定日が過ぎただけでは期限切れにしない）
-    const dates = f.dateField === "plan" ? [t.planned_end, t.next_action_date].filter(Boolean) : iv.map((x) => x[1]);
-    return dates.some((d) => d < today);
+    // 予定ならサーバーの判定（期限切れ・次の予定を過ぎた）を使う（開始予定日が過ぎただけでは期限切れにしない）
+    if (f.dateField === "plan") return info(t).alerts.overdue || info(t).alerts.next_overdue;
+    return iv.some((x) => x[1] < today);
   }
   const b = range_bounds(f, today);
   return iv.some((x) => overlaps(x, b));
@@ -121,8 +121,14 @@ function rep_date(t, f, today) {
   const iv = task_intervals(t, f.dateField);
   if (!iv.length) return null;
   const b = f.range === "all" || f.range === "none" || f.range === "overdue" ? [null, null] : range_bounds(f, today);
-  const hits = iv.filter((x) => overlaps(x, b)).map(([s]) => (b[0] && s < b[0] ? b[0] : s));
-  const pool = hits.length ? hits : iv.map(([s]) => s);
+  // 予定でまとめるとき、終わっていない期間は「いま何日のこととして見るか」で置く：
+  // 今日をまたぐ期間は今日、過ぎてしまった期間はその終わりの日（過ぎた予定）、これからの期間は始まりの日
+  const key = ([s, e]) => {
+    if (f.dateField !== "plan" || t.status === "done") return s;
+    return e < today ? e : s < today ? today : s;
+  };
+  const hits = iv.filter((x) => overlaps(x, b)).map(key).map((k) => (b[0] && k < b[0] ? b[0] : k));
+  const pool = hits.length ? hits : iv.map(key);
   return pool.sort()[0];
 }
 
@@ -258,17 +264,17 @@ function render_list() {
     sort_header("開始", "planned_start", "col_date"),
     sort_header("終了", "planned_end", "col_date"),
     sort_header("次の予定", "next_action_date", "col_next"),
-    sort_header("完了", "completed_at", "col_date"),
+    ...(show_done_col() ? [sort_header("完了", "completed_at", "col_date")] : []),
     sort_header("見積", "estimate_min", "col_effort"),
     sort_header("実績", "actual", "col_effort"),
   );
   const body = el("tbody");
   if (!rows.length) {
-    body.append(el("tr", {}, el("td", { colspan: 10, class: "empty_hint" }, "条件に合うタスクはありません")));
+    body.append(el("tr", {}, el("td", { colspan: col_count(), class: "empty_hint" }, "条件に合うタスクはありません")));
   }
   for (const k of keys) {
     if (f.group !== "none") {
-      body.append(el("tr", { class: "group_row" }, el("td", { colspan: 10 },
+      body.append(el("tr", { class: "group_row" }, el("td", { colspan: col_count() },
         group_label(k, f, today), el("span", { class: "count" }, String(groups.get(k).length)),
         group_actual(groups.get(k)))));
     }
@@ -298,9 +304,50 @@ function sort_header(label, key, cls) {
   }, label, active ? (f.sortDir === "asc" ? " ▲" : " ▼") : "");
 }
 
-function date_cell(d, t, today, extra) {
-  const cls = !d || t.status === "done" ? "" : d < today ? " overdue" : d === today ? " today" : "";
-  return el("td", { class: "col_date" + cls }, d ? short_date(d) : "", extra);
+/// 日付の欄。遅れかどうかはサーバーの判定（開始遅れ・期限切れ）を使い、今日の日付だけ目立たせる
+function date_cell(d, t, today, late) {
+  const cls = !d || t.status === "done" ? "" : late ? (late === "late_start" ? " late_start" : " overdue") : d === today ? " today" : "";
+  return el("td", { class: "col_date" + cls }, d ? short_date(d) : "");
+}
+
+/// 「完了」の列は、完了したタスクが一覧に入りうるときだけ出す（未完了だけの一覧では空の列になるので）
+function show_done_col() {
+  const st = list.filter.statuses;
+  return !st.length || st.includes("done");
+}
+
+function col_count() {
+  return show_done_col() ? 10 : 9;
+}
+
+/// 開始・終了・次の予定の欄（自分の行と他の人の行で同じもの）
+function plan_cells(t, today) {
+  const a = info(t).alerts;
+  const done = t.status === "done";
+  const next = t.next_action_date || t.next_action
+    ? el("td", { class: "col_next" + (done ? "" : a.next_overdue ? " overdue" : t.next_action_date === today ? " today" : "") },
+      t.next_action_date ? short_date(t.next_action_date) + " " : "", t.next_action || "")
+    : el("td", { class: "col_next" });
+  return [
+    date_cell(t.planned_start, t, today, a.late_start && "late_start"),
+    date_cell(t.planned_end, t, today, a.overdue && "overdue"),
+    next,
+  ];
+}
+
+/// 見積もりの欄。見積もりが要るのに入っていない自分のタスクは「なし」と出す（名前の横の札の代わり）
+function estimate_cell(t) {
+  if (t.estimate_min) return el("td", { class: "col_effort" }, fmt_hours(t.estimate_min));
+  return !t.peer && info(t).needs_estimate
+    ? el("td", { class: "col_effort estimate_missing", title: "見積もりがありません。右の詳細欄の「見積もり」に入れてください" }, "なし")
+    : el("td", { class: "col_effort" });
+}
+
+/// 進捗の欄。入れていないものは「—」（0% と見分ける）
+function progress_cell(t) {
+  const p = info(t).progress;
+  const shown = t.status === "done" || t.progress != null || p.computed;
+  return el("td", { class: "col_effort" + (shown ? "" : " unset"), title: p.computed ? "子から計算" : shown ? "" : "進捗は未入力" }, shown ? `${p.percent}%` : "—");
 }
 
 function effort_cell(t) {
@@ -331,7 +378,6 @@ function list_row(t, today) {
   const nameCell = el("td", { class: "col_title" },
     el("div", { class: "title_line" }, title,
       ...category_badge(t),
-      ...estimate_badge(t),
       ...link_mark(t),
       ...tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); })),
     el("div", { class: "crumb" }, path.length ? path.join(" › ") : t.is_inbox ? "その他" : ""));
@@ -344,21 +390,14 @@ function list_row(t, today) {
       title: `終了予定日 ${short_date(t.planned_end)}`,
     }, n > 0 ? `${n}日遅れ` : n < 0 ? `${-n}日早い` : "予定どおり");
   }
-  const next = t.next_action_date || t.next_action
-    ? el("td", { class: "col_next" + (done ? "" : t.next_action_date && t.next_action_date < today ? " overdue" : t.next_action_date === today ? " today" : "") },
-      t.next_action_date ? short_date(t.next_action_date) + " " : "", t.next_action || "")
-    : el("td", { class: "col_next" });
-
   row.append(
     el("td", { class: "col_check" }, check),
     nameCell,
     el("td", { class: "col_status" }, el("span", { class: "status_badge " + t.status }, STATUS_LABEL[t.status])),
-    el("td", { class: "col_effort", title: info(t).progress.computed ? "子から計算" : "" }, t.status === "done" || t.progress != null || info(t).progress.computed ? `${info(t).progress.percent}%` : ""),
-    date_cell(t.planned_start, t, today),
-    date_cell(t.planned_end, t, today),
-    next,
-    el("td", { class: "col_date" }, t.completed_at ? short_date(t.completed_at.slice(0, 10)) : "", diff ? " " : "", diff),
-    el("td", { class: "col_effort" }, t.estimate_min ? fmt_hours(t.estimate_min) : ""),
+    progress_cell(t),
+    ...plan_cells(t, today),
+    ...(show_done_col() ? [el("td", { class: "col_date" }, t.completed_at ? short_date(t.completed_at.slice(0, 10)) : "", diff ? " " : "", diff)] : []),
+    estimate_cell(t),
     effort_cell(t),
   );
   return row;
@@ -489,10 +528,6 @@ function peer_list_row(t, today) {
   });
   const path = path_titles(t);
   const [mark, label] = STATUS_MARK[t.status] || ["", ""];
-  const next = t.next_action_date || t.next_action
-    ? el("td", { class: "col_next" + (done ? "" : t.next_action_date && t.next_action_date < today ? " overdue" : t.next_action_date === today ? " today" : "") },
-      t.next_action_date ? short_date(t.next_action_date) + " " : "", t.next_action || "")
-    : el("td", { class: "col_next" });
   row.append(
     el("td", { class: "col_check" }, el("span", { class: "status_mark " + t.status, title: label }, mark)),
     el("td", { class: "col_title" },
@@ -502,12 +537,10 @@ function peer_list_row(t, today) {
         ...tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); })),
       el("div", { class: "crumb" }, el("span", { class: "peer_who" }, peer_name(t.peer)), path.length ? ` › ${path.join(" › ")}` : t.is_inbox ? " › その他" : "")),
     el("td", { class: "col_status" }, el("span", { class: "status_badge " + t.status }, STATUS_LABEL[t.status])),
-    el("td", { class: "col_effort" }, done || t.progress != null || info(t).progress.computed ? `${info(t).progress.percent}%` : ""),
-    date_cell(t.planned_start, t, today),
-    date_cell(t.planned_end, t, today),
-    next,
-    el("td", { class: "col_date" }, t.completed_at ? short_date(t.completed_at.slice(0, 10)) : ""),
-    el("td", { class: "col_effort" }, t.estimate_min ? fmt_hours(t.estimate_min) : ""),
+    progress_cell(t),
+    ...plan_cells(t, today),
+    ...(show_done_col() ? [el("td", { class: "col_date" }, t.completed_at ? short_date(t.completed_at.slice(0, 10)) : "")] : []),
+    estimate_cell(t),
     effort_cell(t),
   );
   return row;

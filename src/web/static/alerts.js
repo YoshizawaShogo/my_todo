@@ -54,7 +54,12 @@ function collect_alerts() {
     overdue: tasks(a.overdue),
     late_start: tasks(a.late_start),
     next_overdue: tasks(a.next_overdue),
-    broken: a.broken_dependencies.map((d) => ({ pre: state.byId.get(d.pre_id), post: state.byId.get(d.post_id) })).filter((d) => d.pre && d.post),
+    // 自分のタスクどうしと、他の人のタスクとのつながり（自分のメモ）。どちらも自分のタスクの行として出す
+    broken: [
+      ...a.broken_dependencies.map((d) => ({ pre: state.byId.get(d.pre_id), post: state.byId.get(d.post_id) })).filter((d) => d.pre && d.post)
+        .map(({ pre, post }) => ({ t: post, note: `「${pre.title}」が ${short_date(info(pre).dep_dates.end)} まで` })),
+      ...broken_peer_links().map((l) => ({ t: state.byId.get(l.own_id), note: peer_link_broken_note(l) })).filter((x) => x.t),
+    ],
     no_estimate: tasks(a.no_estimate),
     too_heavy: tasks(a.too_heavy),
     overload: a.overloaded_periods.map((p) => ({ ...p, tasks: tasks(p.task_ids) })),
@@ -64,11 +69,14 @@ function collect_alerts() {
 
 function render_alerts() {
   const g = collect_alerts();
-  const total = g.overdue.length + g.late_start.length + g.next_overdue.length + g.broken.length +
-    g.no_estimate.length + g.too_heavy.length + g.overload.length + g.unrecorded.length;
+  // 見積もりなしは数が多くなりがちで、ほかの警告を埋もれさせるので、ボタンの数には入れない（一覧の最後に出す）
+  const main = g.overdue.length + g.late_start.length + g.next_overdue.length + g.broken.length +
+    g.too_heavy.length + g.overload.length + g.unrecorded.length;
+  const total = main + g.no_estimate.length;
   const btn = $("alert_button");
   btn.hidden = total === 0;
-  btn.textContent = `⚠ 要確認 ${total}`;
+  btn.classList.toggle("quiet", main === 0);
+  btn.textContent = main ? `⚠ 要確認 ${main}` : `見積もりなし ${g.no_estimate.length}`;
   btn.title = [
     g.overdue.length && `期限切れ ${g.overdue.length}`,
     g.late_start.length && `開始遅れ ${g.late_start.length}`,
@@ -109,8 +117,7 @@ function draw_alert_panel(g) {
     section("期限切れ", "終了予定日を過ぎた未完了", g.overdue.map((t) => task_item(t, `〜${short_date(t.planned_end)}`))),
     section("開始遅れ", "開始予定日を過ぎても未着手", g.late_start.map((t) => task_item(t, `${short_date(t.planned_start)} 開始予定`))),
     section("次の予定を過ぎた", "", g.next_overdue.map((t) => task_item(t, `▶ ${short_date(t.next_action_date)} ${t.next_action || ""}`))),
-    section("順番が逆", "先のタスクが終わる前に、後のタスクを始める予定になっている", g.broken.map(({ pre, post }) =>
-      task_item(post, `「${pre.title}」が ${short_date(info(pre).dep_dates.end)} まで`))),
+    section("順番が逆", "先のタスクが終わる前に、後のタスクを始める予定になっている", g.broken.map(({ t, note }) => task_item(t, note))),
     section("期間に収まらない", "見積もりが「期間の平日 × 1 日の時間」を超えている", g.too_heavy.map((t) => {
       const l = info(t).load;
       return task_item(t, `${fmt_hours(l.estimate_min)} を平日 ${l.weekdays} 日で`);
@@ -127,9 +134,7 @@ function draw_alert_panel(g) {
         },
       }, el("span", { class: "name" }, `${short_date(p.start)}〜${short_date(p.end)}`),
         el("span", { class: "note" }, `${fmt_hours(p.total_min)} ／ 入るのは ${fmt_hours(p.capacity_min)}（${p.tasks.length} 件）`))))),
-    section("見積もりなし", "自分の未完了のタスク（「その他」も含む。見積もる癖をつけるため）", g.no_estimate.map((t) => task_item(t,
-      t.planned_end ? `〜${short_date(t.planned_end)}` : t.planned_start ? `${short_date(t.planned_start)}〜` : t.is_inbox && t.parent_id === null ? "その他" : ""))),
-    section("工数の記録漏れ", "今週の過ぎた平日で勤務時間が未記録", g.unrecorded.map((d) => el("li", {},
+    section("工数の記録漏れ", "今週の過ぎた平日（使い始めた日から）で勤務時間が未記録", g.unrecorded.map((d) => el("li", {},
       el("button", {
         type: "button",
         onclick: () => {
@@ -138,6 +143,9 @@ function draw_alert_panel(g) {
           set_work_date(d);
         },
       }, el("span", { class: "name" }, short_date(d)), el("span", { class: "note" }, "工数記録を開く"))))),
+    section("見積もりなし", "自分の未完了のタスク（「その他」も含む。見積もる癖をつけるため）", g.no_estimate.map((t) => task_item(t,
+      t.planned_end ? `〜${short_date(t.planned_end)}` : t.planned_start ? `${short_date(t.planned_start)}〜`
+        : path_titles(t).length ? path_titles(t).join(" › ") : t.is_inbox ? "「その他」" : ""))),
   ].filter(Boolean);
   $("alert_panel").replaceChildren(...parts);
 }

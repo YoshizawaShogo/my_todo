@@ -12,7 +12,9 @@ const datepicker = {
 /// 文字の入力を YYYY-MM-DD に直す。空なら ""、読めなければ null
 /// 受け付ける形：2026-11-25 / 2026/11/25 / 11/25 / 11-25 / 1125 / 今日 / 明日 / 昨日 / +3 / -2
 function parse_date_text(text, base = today_text()) {
-  const s = text.trim().replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/／/g, "/");
+  // 欄に出している「12/9(水)」の曜日は読み飛ばす
+  const s = text.trim().replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/／/g, "/")
+    .replace(/\s*[(（][日月火水木金土][)）]$/, "");
   if (!s) return "";
   if (s === "今日" || s.toLowerCase() === "today") return base;
   if (s === "明日") return add_days(base, 1);
@@ -69,16 +71,28 @@ function setup_date_inputs() {
         input.blur();
       }
     });
+    // 欄には画面のほかの場所と同じ「12/9(水)」の形で出し、value は YYYY-MM-DD のまま読み書きする。
     // 外から value を書き換えられたときにも「最後の正しい値」を追う
     const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
     Object.defineProperty(input, "value", {
-      get() { return desc.get.call(this); },
+      get() {
+        const raw = desc.get.call(this);
+        const iso = this.dataset.iso || "";
+        // 打ちかけの文字は、そのまま返す（change で読み直す）
+        return raw === short_date(iso) ? iso : raw;
+      },
       set(v) {
-        desc.set.call(this, v);
-        if (v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v)) this.dataset.lastValid = v;
+        if (v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+          this.dataset.iso = v;
+          this.dataset.lastValid = v;
+          desc.set.call(this, short_date(v));
+        } else {
+          desc.set.call(this, v);
+        }
         if (datepicker.input === this) draw_datepicker();
       },
     });
+    input.value = input.dataset.lastValid;
   }
   document.addEventListener("mousedown", (ev) => {
     if (!datepicker.popup || datepicker.popup.hidden) return;

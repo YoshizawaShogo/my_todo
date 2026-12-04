@@ -14,7 +14,8 @@ const REVIEW_REASONS = [
 const REVIEW_REASON_LABEL = Object.fromEntries(REVIEW_REASONS);
 
 const review = {
-  period: load_json("review_period", "this_month"), // this_month / last_month / last_3_months / all
+  // 初めは直近 3 か月（「今月」だと月の初めはいつも空になるので）
+  period: load_json("review_period", "last_3_months"), // this_month / last_month / last_3_months / all
   showUnestimated: false, // 見積もりのないタスクも出す
   unreviewedOnly: false, // 未記入だけ
   text: "", // キーワードの絞り込み（タスク名・場所・メモ）
@@ -112,11 +113,19 @@ function draw_review() {
     el("span", { title: "実績の合計 ÷ 最初の見積もりの合計" }, `実績 ÷ 見積もり ${sumEst ? (sumAct / sumEst).toFixed(2) + " 倍" : "—"}`),
     el("span", { title: "時間のあるときに" }, `未記入 ${unreviewed} 件`),
   );
+  // 見積もりのないタスクは初めは隠すので、隠している数を言う（上の「完了 N 件」と下の一覧が食い違って見えないように）
+  const hiddenUnestimated = review.showUnestimated ? 0 : review.items.filter((it) => !it.first_estimate_min).length;
+  const showUnestimated = el("button", { type: "button", class: "link_button", onclick: () => { review.showUnestimated = true; draw_review(); } }, "出す");
+  if (hiddenUnestimated) {
+    $("review_summary").append(el("span", { class: "muted" }, `見積もりなしの ${hiddenUnestimated} 件は隠しています（`, showUnestimated, "）"));
+  }
 
   const shown = review_shown();
   if (review.openId !== null && !review.items.some((it) => it.task_id === review.openId)) review.openId = null;
-  $("review_list").replaceChildren(...(shown.length ? shown.map(review_row) : [el("p", { class: "empty_hint" },
-    review.items.length ? "条件に合うタスクはありません" : "この期間に完了したタスクはありません")]));
+  const empty = !review.items.length ? "この期間に完了したタスクはありません"
+    : hiddenUnestimated === review.items.length ? `この期間に完了した ${review.items.length} 件は、どれも見積もりがありません（「見積もりなしも」にチェックすると出ます）`
+    : "条件に合うタスクはありません";
+  $("review_list").replaceChildren(...(shown.length ? shown.map(review_row) : [el("p", { class: "empty_hint" }, empty)]));
   draw_review_pane();
 }
 

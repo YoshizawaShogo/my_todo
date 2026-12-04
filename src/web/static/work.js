@@ -151,7 +151,14 @@ function draw_work() {
       { key: "planned", title: "この日に予定があったタスク", hint: "線表でこの日に重なっているもの。取り組んだものだけ割合を付ける" },
       { key: "other", title: "ほかに記録したタスク", hint: "" },
     ];
-    const parts = [];
+    // 列の見出し：「割合」は相対的な重み（0〜10。合計で勤務時間を分ける）、「時間」はそこから計算した振り分け
+    const parts = [el("div", { class: "work_row work_head" },
+      el("span", {}, "タスク"),
+      el("span", { class: "span2", title: "タスクどうしの比。合計に対する割合で勤務時間を 0.5 時間刻みに分ける" }, "割合（比）"),
+      el("span", { class: "right" }, "%"),
+      el("span", { class: "right" }, "時間"),
+      el("span", { class: "right" }, "累計"),
+      el("span", {}))];
     for (const g of groups) {
       const items = work.rows.map((r, i) => [r, i]).filter(([r]) => work_group(r) === g.key);
       if (!items.length) continue;
@@ -202,18 +209,18 @@ function draw_work_chart(minutes) {
     .sort((a, b) => WORK_GROUP_ORDER.indexOf(work_group(a.r)) - WORK_GROUP_ORDER.indexOf(work_group(b.r)));
   // 振り分けた行（時間が付いた行）の名前に色を付け、付いていない行は元の色に戻す
   const color = new Map(items.map((x, n) => [x.r.task_id, WORK_COLORS[n % WORK_COLORS.length]]));
-  document.querySelectorAll("#work_rows .work_row").forEach((rowEl) => {
+  document.querySelectorAll("#work_rows .work_row[data-task_id]").forEach((rowEl) => {
     const c = worked > 0 ? color.get(Number(rowEl.dataset.task_id)) : undefined;
     const title = rowEl.querySelector(".title");
     title.style.color = c ?? "";
     title.classList.toggle("colored", Boolean(c));
   });
+  // 棒が後から出ると下の行（スライダー）がずれるので、振り分けがなくても同じ高さの空の棒を出しておく
   if (!(worked > 0) || !items.length) {
-    box.replaceChildren();
-    box.hidden = true;
+    const hint = worked > 0 ? "割合を付けると、ここに振り分けが出ます" : "勤務時間を入れて割合を付けると、ここに振り分けが出ます";
+    box.replaceChildren(el("div", { class: "work_bar empty" }, el("span", { class: "work_bar_hint" }, hint)));
     return;
   }
-  box.hidden = false;
   const segs = items.map((x) => {
     const t = state.byId.get(x.r.task_id);
     const pct = Math.round((x.m / worked) * 100);
@@ -240,6 +247,17 @@ function task_option_label(t) {
   return [...path_titles(t), t.title].join(" › ") + (t.status === "done" ? "（完了）" : "");
 }
 
+/// 名前の後ろに小さく出す補足：親の名前。同じ名前のタスクがこの日に複数あれば、予定の期間も添えて見分ける
+function crumb_of(t) {
+  const parts = [path_titles(t).join(" › ")];
+  const same = work.rows.filter((x) => state.byId.get(x.task_id)?.title === t.title).length > 1;
+  if (same) {
+    const sp = info(t).span;
+    parts.push(sp.start || sp.end ? `${sp.start ? short_date(sp.start) : ""}〜${sp.end ? short_date(sp.end) : ""}` : t.is_inbox ? "「その他」" : `#${t.id}`);
+  }
+  return parts.filter(Boolean).join("・");
+}
+
 function work_row(r, minutes, total) {
   const t = state.byId.get(r.task_id);
   // % は振り分けた時間（0.5 時間刻み）が勤務時間に占める割合。上の積み上げ棒と同じ数字にする
@@ -258,13 +276,12 @@ function work_row(r, minutes, total) {
   slider.addEventListener("change", () => apply(slider.value, true));
   num.addEventListener("change", () => apply(num.value, true));
 
-  const path = path_titles(t);
   return el("div", { class: "work_row" + (r.weight > 0 ? "" : " zero") + (is_selected(t.id) ? " selected" : ""), "data-task_id": t.id },
     el("div", { class: "work_name", onclick: () => select(t.id), title: "クリックで右に詳細" },
       el("span", { class: "title" }, t.title),
-      el("span", { class: "crumb" }, path.join(" › ")),
-      // 「この日に完了」「予定期間」はまとまりの見出しでわかるので、行には出さない
-      el("span", { class: "reason" }, ["completed", "planned"].includes(r.reason) ? "" : REASON_LABEL[r.reason] || "")),
+      el("span", { class: "crumb" }, crumb_of(t)),
+      // 「この日に完了」「予定期間」はまとまりの見出しでわかるので、行には出さない（空の札は出さない）
+      ...(["completed", "planned"].includes(r.reason) || !REASON_LABEL[r.reason] ? [] : [el("span", { class: "reason" }, REASON_LABEL[r.reason])])),
     slider,
     num,
     el("span", { class: "work_pct" }, total > 0 ? `${pct}%` : ""),
@@ -292,7 +309,7 @@ function preview_work() {
   const total = weights.reduce((a, b) => a + b, 0);
   // 行はまとまりごとに並べ替えて出しているので、並び順ではなくタスクの id で対応させる
   const index = new Map(work.rows.map((r, i) => [r.task_id, i]));
-  document.querySelectorAll("#work_rows .work_row").forEach((rowEl) => {
+  document.querySelectorAll("#work_rows .work_row[data-task_id]").forEach((rowEl) => {
     const i = index.get(Number(rowEl.dataset.task_id));
     const r = work.rows[i];
     if (!r) return;
@@ -308,6 +325,8 @@ function preview_work() {
 }
 
 function draw_week() {
+  // 「今日」：今日の記録を見ている間は、線表の「今日」と同じく墨色の太字にする
+  $("work_today").classList.toggle("current", work.date === today_text());
   const mon = monday_of(work.date);
   const today = today_text();
   let total = 0;
@@ -316,16 +335,17 @@ function draw_week() {
     const d = add_days(mon, i);
     const s = work.week.find((x) => x.date === d);
     if (s) total += s.worked_min;
-    const st = !s ? "none" : s.allocated_min === s.worked_min ? "ok" : "partial";
+    // 記録漏れ（要確認に出る日）は、ほかの未記録の日と見分けられるようにする
+    const st = !s ? (state.board.unrecorded_days.includes(d) ? "missing" : "none") : s.allocated_min === s.worked_min ? "ok" : "partial";
     cells.push(el("button", {
       type: "button",
       class: `week_day ${st}` + (d === work.date ? " active" : "") + (d === today ? " today" : "") + ([0, 6].includes(weekday_of(d)) ? " weekend" : ""),
-      title: !s ? "未記録" : st === "ok" ? "振り分け済み" : "振り分けが勤務時間と合っていません",
+      title: st === "missing" ? "記録漏れ：勤務時間を記録していません" : !s ? "未記録" : st === "ok" ? "振り分け済み" : "振り分けが勤務時間と合っていません",
       onclick: () => set_work_date(d),
     },
       el("span", { class: "wd" }, short_date(d)),
-      el("span", { class: "hours" }, s ? fmt_hours(s.worked_min) : "—"),
-      el("span", { class: "mark" }, st === "ok" ? "✓" : st === "partial" ? "!" : "")));
+      el("span", { class: "hours" }, s ? fmt_hours(s.worked_min) : st === "missing" ? "記録漏れ" : "—"),
+      el("span", { class: "mark" }, st === "ok" ? "✓" : st === "partial" || st === "missing" ? "!" : "")));
   }
   $("work_week").replaceChildren(...cells);
   $("work_week_total").textContent = `この週 ${fmt_effort(total)}`;

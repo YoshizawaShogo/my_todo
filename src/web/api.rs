@@ -13,10 +13,12 @@ use crate::model::{
     MoveTarget, NewTask, Placement, TagCount, Task, TaskEvent, TaskPatch, TaskStatus,
 };
 use crate::service::agenda_service::{self, Agenda};
-use crate::service::analysis_service::{self, Board};
+use crate::service::analysis_service::{self, Board, PeerSource};
 use crate::service::template_service::{self, Template, TemplateSummary};
 use crate::service::work_service::{self, DaySummary, SaveDay, Settings, SettingsPatch, WorkDay};
-use crate::service::{ServiceError, link_service, review_service, task_service, undo_service};
+use crate::service::{
+    ServiceError, link_service, peer_link_service, review_service, task_service, undo_service,
+};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -38,6 +40,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/dependencies",
             post(add_dependency).delete(remove_dependency),
+        )
+        .route(
+            "/peer_dependencies",
+            post(add_peer_dependency).delete(remove_peer_dependency),
         )
         .route("/reviews", get(list_reviews))
         .route("/tasks/{id}/review", axum::routing::put(save_review))
@@ -237,12 +243,45 @@ async fn get_agenda(State(s): State<AppState>, Query(q): Query<AgendaQuery>) -> 
 }
 
 /// 画面に渡すもの一式（タスクと、期限切れ・遅れ・負荷などの判定）。判定はサーバーだけで行う
-async fn get_board(State(s): State<AppState>, Query(q): Query<AgendaQuery>) -> ApiResult<Board> {
+/// 自分の判定に、他の人のタスクとの依存関係（自分のメモ）の状態を添えたもの
+#[derive(serde::Serialize)]
+pub struct BoardView {
+    #[serde(flatten)]
+    board: Board,
+    peer_links: Vec<analysis_service::PeerLinkView>,
+}
+
+async fn get_board(
+    State(s): State<AppState>,
+    Query(q): Query<AgendaQuery>,
+) -> ApiResult<BoardView> {
     let today = match q.today {
         Some(d) => d,
         None => crate::service::today().to_string(),
     };
-    with_conn(&s, |c| analysis_service::board(c, &today)).map(Json)
+    let peers = Config::load().peers;
+    let cache = s.peer_cache.clone();
+    with_conn(&s, |c| {
+        let board = analysis_service::board(c, &today)?;
+        let links = peer_link_service::list(c)?;
+        // 相手のファイルはここでは読まない（共有フォルダは遅いことがある）。/peers で読んだ結果を使う
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let peer_links = analysis_service::peer_link_views(&board.tasks, links, |path| match peers
+            .iter()
+            .find(|p| plain_path(&p.path) == path)
+        {
+            None => PeerSource::NotListed,
+            Some(p) => match cache.get(&p.path) {
+                Some(pc) => PeerSource::Loaded {
+                    tasks: &pc.board.tasks,
+                    info: &pc.board.info,
+                },
+                None => PeerSource::Unreadable,
+            },
+        });
+        Ok(BoardView { board, peer_links })
+    })
+    .map(Json)
 }
 
 async fn list_tags(State(s): State<AppState>) -> ApiResult<Vec<TagCount>> {
@@ -309,9 +348,9 @@ fn jira_client(s: &AppState) -> Result<jira::MineOnly<DataCenterClient>, String>
     let base = with_conn(s, jira_service::get_config)
         .map_err(|e| e.0.to_string())?
         .base_url
-        .ok_or("Jira の URL が設定されていません（Jira タブで設定）")?;
+        .ok_or("Jira の URL が設定されていません（Jira タブの「接続」で設定）")?;
     let (token, _) = jira::load_token(Some(&base))
-        .ok_or("この URL 用の PAT が設定されていません（Jira タブで設定）")?;
+        .ok_or("この URL 用の PAT が設定されていません（Jira タブの「接続」で設定）")?;
     DataCenterClient::new(&base, &token).map(jira::MineOnly::new)
 }
 
@@ -767,14 +806,19 @@ async fn save_peers(State(s): State<AppState>, Json(input): Json<Vec<PeerInput>>
         if peers.iter().any(|q: &config::Peer| q.path == path) {
             continue;
         }
-        // 名前がなければファイル名（拡張子なし）
+        // 名前がなければファイル名（拡張子なし）。どの人も my_todo.db なら、入っているフォルダの名前
         let name = match p.name.trim() {
-            "" => path
-                .file_stem()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            "" => default_peer_name(&path),
             n => n.to_string(),
         };
+        // 同じ名前が 2 人いると、線表・一覧でどちらの行か見分けられない
+        if peers.iter().any(|q: &config::Peer| q.name == name) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("「{name}」はもう使っています。別の名前を付けてください") })),
+            )
+                .into_response();
+        }
         peers.push(config::Peer { name, path });
     }
     let mut c = Config::load();
@@ -787,6 +831,20 @@ async fn save_peers(State(s): State<AppState>, Json(input): Json<Vec<PeerInput>>
             .into_response();
     }
     Json(json!({ "ok": true })).into_response()
+}
+
+fn default_peer_name(path: &std::path::Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if stem != "my_todo" {
+        return stem;
+    }
+    path.parent()
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or(stem)
 }
 
 #[derive(serde::Deserialize)]
@@ -1138,6 +1196,104 @@ async fn remove_dependency(
         let label = dependency_label(c, &d, "削除")?;
         undo_service::record(c, &label, |c| {
             task_service::remove_dependency(c, d.pre_id, d.post_id)
+        })
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- 他の人のタスクとの依存関係（自分のメモ） ----------
+// 相手のファイルには書かない。自分のデータベースにだけ入れ、自分の画面にだけ出す
+
+#[derive(serde::Deserialize)]
+struct PeerDependencyInput {
+    own_id: i64,
+    peer_path: String,
+    peer_task_id: i64,
+    own_side: crate::model::OwnSide,
+}
+
+fn peer_dependency_label(
+    own: &str,
+    peer_name: &str,
+    peer: &str,
+    side: crate::model::OwnSide,
+    verb: &str,
+) -> String {
+    match side {
+        crate::model::OwnSide::Pre => {
+            format!("「{own}」→ {peer_name}「{peer}」のつながり（メモ）を{verb}")
+        }
+        crate::model::OwnSide::Post => {
+            format!("{peer_name}「{peer}」→「{own}」のつながり（メモ）を{verb}")
+        }
+    }
+}
+
+async fn add_peer_dependency(
+    State(s): State<AppState>,
+    Json(d): Json<PeerDependencyInput>,
+) -> Result<StatusCode, ApiError> {
+    // 相手は「表示する人」に足してあり、読めたファイルにそのタスクがあるときだけ（画面から送られた番号をそのまま信じない）
+    let peers = Config::load().peers;
+    let p = peers
+        .iter()
+        .find(|p| plain_path(&p.path) == d.peer_path)
+        .ok_or_else(|| ServiceError::Invalid("「表示する人」にないファイルのタスクです".into()))?;
+    let (created_at, title) = {
+        let cache = s.peer_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let pc = cache.get(&p.path).ok_or_else(|| {
+            ServiceError::Invalid(format!("{} のファイルをまだ読めていません", p.name))
+        })?;
+        let t = pc
+            .board
+            .tasks
+            .iter()
+            .find(|t| t.id == d.peer_task_id)
+            .ok_or_else(|| ServiceError::Invalid(format!("{} のタスクが見つかりません", p.name)))?;
+        (t.created_at.clone(), t.title.clone())
+    };
+    let link = peer_link_service::PeerLink {
+        own_id: d.own_id,
+        peer_path: d.peer_path,
+        peer_task_id: d.peer_task_id,
+        peer_created_at: created_at,
+        peer_title: title,
+        own_side: d.own_side,
+    };
+    with_conn(&s, |c| {
+        let own = task_service::get_task(c, link.own_id)?;
+        let label =
+            peer_dependency_label(&own.title, &p.name, &link.peer_title, link.own_side, "追加");
+        undo_service::record(c, &label, |c| peer_link_service::add(c, &link))
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_peer_dependency(
+    State(s): State<AppState>,
+    Json(d): Json<PeerDependencyInput>,
+) -> Result<StatusCode, ApiError> {
+    let peers = Config::load().peers;
+    let name = peers
+        .iter()
+        .find(|p| plain_path(&p.path) == d.peer_path)
+        .map(|p| p.name.clone())
+        .unwrap_or_default();
+    with_conn(&s, |c| {
+        let own = task_service::get_task(c, d.own_id)?;
+        let peer_title = peer_link_service::list(c)?
+            .into_iter()
+            .find(|l| {
+                l.own_id == d.own_id
+                    && l.peer_path == d.peer_path
+                    && l.peer_task_id == d.peer_task_id
+                    && l.own_side == d.own_side
+            })
+            .map(|l| l.peer_title)
+            .unwrap_or_default();
+        let label = peer_dependency_label(&own.title, &name, &peer_title, d.own_side, "削除");
+        undo_service::record(c, &label, |c| {
+            peer_link_service::remove(c, d.own_id, &d.peer_path, d.peer_task_id, d.own_side)
         })
     })?;
     Ok(StatusCode::NO_CONTENT)

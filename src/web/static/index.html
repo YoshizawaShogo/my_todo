@@ -10,13 +10,19 @@
 <body>
   <header class="top_bar">
     <h1>my_todo</h1>
+    <!-- タブは「他の人の分も見られる」と「自分のものだけ」の 2 つのまとまりに分ける。ヘルプはどちらでもないので右端 -->
     <nav class="tabs" role="tablist">
-      <button type="button" class="tab" role="tab" data-tab="gantt">線表</button>
-      <button type="button" class="tab" role="tab" data-tab="list">詳細</button>
-      <button type="button" class="tab" role="tab" data-tab="work">工数記録</button>
-      <button type="button" class="tab" role="tab" data-tab="review">振り返り</button>
-      <button type="button" class="tab" role="tab" data-tab="jira">Jira</button>
-      <button type="button" class="tab" role="tab" data-tab="help">ヘルプ</button>
+      <fieldset class="tab_group" aria-label="みんな" title="他の人のタスクも並べて見られるタブ（読むだけ）">
+        <legend class="tab_group_label">みんな</legend>
+        <button type="button" class="tab" role="tab" data-tab="gantt">線表</button>
+        <button type="button" class="tab" role="tab" data-tab="list">一覧</button>
+      </fieldset>
+      <fieldset class="tab_group" aria-label="自分だけ" title="自分の記録だけを扱うタブ。他の人の分は出ない">
+        <legend class="tab_group_label">自分だけ</legend>
+        <button type="button" class="tab" role="tab" data-tab="work">工数記録</button>
+        <button type="button" class="tab" role="tab" data-tab="review">振り返り</button>
+        <button type="button" class="tab" role="tab" data-tab="jira">Jira</button>
+      </fieldset>
     </nav>
     <div class="alerts">
       <span class="conn_alert" id="conn_alert" hidden title="画面の操作は保存されません">⚠ アプリと通信できません。my_todo を起動し直してください</span>
@@ -34,6 +40,10 @@
       <button type="button" class="icon_button" id="undo_button" title="元に戻す（Ctrl+Z）">↩️</button>
       <button type="button" class="icon_button" id="redo_button" title="やり直し（Ctrl+Y）">↪️</button>
     </div>
+    <nav class="tabs help_tab" role="tablist">
+      <button type="button" class="tab" role="tab" data-tab="help">ヘルプ</button>
+      <button type="button" class="tab" role="tab" data-tab="licenses" title="このアプリが使っているソフトウェアと、そのライセンス">ライセンス</button>
+    </nav>
   </header>
 
   <div class="peer_errors" id="peer_errors" hidden></div>
@@ -43,7 +53,7 @@
       <!-- 線表 -->
       <div class="view" id="view_gantt" hidden>
         <section class="list_section gantt_section">
-          <!-- 左に操作（2 段）、右上に凡例（2 段まで折り返す）。凡例で左の段を崩さない -->
+          <!-- 左に操作（2 段）、右上に凡例と太さのボタン -->
           <div class="gantt_head">
           <div class="gantt_head_left">
           <div class="gantt_toolbar">
@@ -72,7 +82,9 @@
           </div>
           <div class="gantt_filter">
             <input id="gfilter_text" class="filter_text" type="search" placeholder="絞り込み（キーワード）" autocomplete="off">
-            <div id="gfilter_tags" class="filter_tags"></div>
+            <!-- タグと種類は使い方は同じでも別のくくりなので、上のタブと同じく枠と見出しで分ける（1 行に収める） -->
+            <fieldset class="chip_frame" aria-label="タグ"><legend class="chip_frame_label">タグ</legend><div id="gfilter_tags" class="filter_tags"></div></fieldset>
+            <fieldset class="chip_frame" aria-label="種類" title="種類で絞り込む（選ばなければすべて）"><legend class="chip_frame_label">種類</legend><div id="gfilter_categories" class="chip_group"></div></fieldset>
             <label class="toggle"><input id="gfilter_hide_done" type="checkbox"> 完了を隠す</label>
             <span class="people_wrap">
               <button type="button" class="small_button" id="people_button" title="線表に表示する人を選ぶ・他の人のファイルを足す">表示する人 ▾</button>
@@ -81,29 +93,38 @@
             <button id="gfilter_clear" class="small_button" type="button" hidden>解除</button>
           </div>
           </div>
+          <!-- 凡例はボタン 1 つにまとめる（線表の上の場所を取らない・表示を切り替えても線表がずれない）。太さの区切りは変えられるので別のボタン -->
           <span class="gantt_legend">
-              <span class="legend_item"><span class="legend_bar todo"></span>未着手</span>
-              <span class="legend_item"><span class="legend_bar doing"></span>作業中</span>
-              <span class="legend_item"><span class="legend_bar done"></span>完了</span>
-              <span class="legend_item"><span class="legend_bar other"></span>他の人</span>
-              <span class="legend_item"><span class="legend_bar summary"></span>子の範囲</span>
-              <span class="legend_item"><span class="legend_mark">◆</span>終了日のみ</span>
-              <span class="legend_item"><span class="legend_mark next">▶</span>次の予定</span>
-              <span class="legend_item"><span class="legend_bar frame overdue"></span>期限切れ</span>
-              <span class="legend_item"><span class="legend_bar frame late_start"></span>開始遅れ</span>
-              <span class="legend_item"><span class="legend_line dep"></span>依存関係</span>
-              <span class="legend_item"><span class="legend_line dep broken"></span>順番が逆</span>
-              <button type="button" class="legend_load" id="legend_load" title="バーの太さの区切り（見積もりの大きさ）。クリックで変える"></button>
-              <div class="load_panel" id="load_panel" hidden>
-                <div class="load_panel_title">バーの太さの区切り（見積もりの大きさ）</div>
-                <label class="load_row"><span class="legend_load_bar heavy"></span>太い：<input id="load_heavy" type="text" size="6"> 以上</label>
-                <label class="load_row"><span class="legend_load_bar medium"></span>普通：<input id="load_medium" type="text" size="6"> 以上</label>
-                <div class="load_row"><span class="legend_load_bar light"></span>細い：それより小さい</div>
-                <div class="load_row"><button type="button" class="small_button primary" id="load_save">保存</button></div>
-                <div class="load_hint">4h・1.5d・30m のように入れる（d は今の 1D で時間に直す）。人によって重い・軽いは違うので、自分の感覚に合わせる</div>
+            <button type="button" class="legend_button" id="legend_button" title="バーの色・印の意味">凡例 ▾</button>
+            <div class="load_panel legend_panel" id="legend_panel" hidden>
+              <div class="load_panel_title">凡例</div>
+              <div class="legend_grid">
+                <span class="legend_item"><span class="legend_bar todo"></span>未着手</span>
+                <span class="legend_item"><span class="legend_bar frame overdue"></span>期限切れ（終了予定日を過ぎた）</span>
+                <span class="legend_item"><span class="legend_bar doing"></span>作業中</span>
+                <span class="legend_item"><span class="legend_bar frame late_start"></span>開始遅れ（開始予定日を過ぎても未着手）</span>
+                <span class="legend_item"><span class="legend_bar done"></span>完了</span>
+                <span class="legend_item"><span class="legend_line dep"></span>依存関係</span>
+                <span class="legend_item"><span class="legend_bar other"></span>他の人の担当</span>
+                <span class="legend_item"><span class="legend_line dep broken"></span>順番が逆</span>
+                <span class="legend_item"><span class="legend_bar summary"></span>子の範囲</span>
+                <span class="legend_item"><span class="legend_line behind"></span>遅れ（イナズマ線）</span>
+                <span class="legend_item"><span class="legend_mark">◆</span>終了日だけ決まっている</span>
+                <span class="legend_item"><span class="legend_line ahead"></span>進み（イナズマ線）</span>
+                <span class="legend_item"><span class="legend_mark next">▶</span>次の予定</span>
               </div>
-              <span id="legend_progress" hidden><span class="legend_item"><span class="legend_line behind"></span>遅れ</span><span class="legend_item"><span class="legend_line ahead"></span>進み</span></span>
-            </span>
+              <div class="load_hint">イナズマ線は「完了を隠す」にしたときに出ます。くわしくはヘルプの「線表」</div>
+            </div>
+            <button type="button" class="legend_load" id="legend_load" title="バーの太さの区切り（見積もりの大きさ）。クリックで変える"></button>
+            <div class="load_panel" id="load_panel" hidden>
+              <div class="load_panel_title">バーの太さの区切り（見積もりの大きさ）</div>
+              <label class="load_row"><span class="legend_load_bar heavy"></span>太い：<input id="load_heavy" type="text" size="6"> 以上</label>
+              <label class="load_row"><span class="legend_load_bar medium"></span>普通：<input id="load_medium" type="text" size="6"> 以上</label>
+              <div class="load_row"><span class="legend_load_bar light"></span>細い：それより小さい</div>
+              <div class="load_row"><button type="button" class="small_button primary" id="load_save">保存</button></div>
+              <div class="load_hint">4h・1.5d・30m のように入れる（d は今の 1D で時間に直す）。人によって重い・軽いは違うので、自分の感覚に合わせる</div>
+            </div>
+          </span>
           </div>
           <div class="gantt_scroll" id="gantt"></div>
           <div class="gantt_trash" id="gantt_trash" hidden>🗑️ ここに入れると日程を消す</div>
@@ -116,69 +137,82 @@
         </section>
       </div>
 
-      <!-- 詳細 -->
+      <!-- 一覧 -->
       <div class="view" id="view_list" hidden>
         <section class="list_section list_filter_section">
           <div class="preset_bar" id="list_presets"></div>
           <div class="list_filter" id="list_filter">
             <div class="filter_row">
               <span class="filter_label">キーワード</span>
-              <input id="lf_text" class="filter_text wide" type="search" placeholder="名前・メモ・次の予定・タグ・親の名前（空白区切りですべて含む）" autocomplete="off">
-        </div>
-            <div class="filter_row">
-              <span class="filter_label">状態</span>
-              <div class="chip_group" id="lf_status"></div>
-              <label class="toggle"><input id="lf_doing_always" type="checkbox"> 作業中は日付に関係なく含める</label>
-        </div>
-            <div class="filter_row">
-              <span class="filter_label">日付</span>
-              <select id="lf_date_field">
-                <option value="plan">予定（開始〜終了・次の予定）</option>
-                <option value="planned_start">開始予定日</option>
-                <option value="planned_end">終了予定日</option>
-                <option value="next_action_date">次の予定</option>
-                <option value="completed_at">完了日</option>
-                <option value="started_at">着手日</option>
-                <option value="created_at">登録日</option>
-              </select>
-              <div class="chip_group" id="lf_range"></div>
-              <span id="lf_custom" class="custom_range" hidden>
-                <input id="lf_from" type="date"> 〜 <input id="lf_to" type="date">
-              </span>
-        </div>
-            <div class="filter_row">
-              <span class="filter_label">人</span>
-              <div class="chip_group" id="lf_people"></div>
-        </div>
-            <div class="filter_row">
-              <span class="filter_label">種類</span>
-              <div class="chip_group" id="lf_categories"></div>
-        </div>
-            <div class="filter_row">
-              <span class="filter_label">タグ</span>
-              <div class="chip_group" id="lf_tags"></div>
-              <select id="lf_tag_mode" title="複数のタグを選んだときの条件">
-                <option value="any">いずれかを含む</option>
-                <option value="all">すべて含む</option>
-                <option value="none">含まない</option>
-              </select>
-        </div>
+              <div class="filter_values">
+                <input id="lf_text" class="filter_text wide" type="search" placeholder="名前・メモ・次の予定・タグ・親の名前（空白区切りですべて含む）" autocomplete="off">
+              </div>
+            </div>
+            <!-- 条件は畳まずに常に出す（全画面で使うので場所は足りる。今の条件がひと目でわかる） -->
+            <div class="filter_more">
+              <div class="filter_row">
+                <span class="filter_label">状態</span>
+                <div class="filter_values">
+                  <div class="chip_group" id="lf_status"></div>
+                  <label class="toggle"><input id="lf_doing_always" type="checkbox"> 作業中は日付に関係なく含める</label>
+                </div>
+              </div>
+              <div class="filter_row">
+                <span class="filter_label">日付</span>
+                <div class="filter_values">
+                  <select id="lf_date_field">
+                    <option value="plan">予定（開始〜終了・次の予定）</option>
+                    <option value="planned_start">開始予定日</option>
+                    <option value="planned_end">終了予定日</option>
+                    <option value="next_action_date">次の予定</option>
+                    <option value="completed_at">完了日</option>
+                    <option value="started_at">着手日</option>
+                    <option value="created_at">登録日</option>
+                  </select>
+                  <div class="chip_group" id="lf_range"></div>
+                  <span id="lf_custom" class="custom_range" hidden>
+                    <input id="lf_from" type="date"> 〜 <input id="lf_to" type="date">
+                  </span>
+                </div>
+              </div>
+              <div class="filter_row">
+                <span class="filter_label">人</span>
+                <div class="filter_values"><div class="chip_group" id="lf_people"></div></div>
+              </div>
+              <div class="filter_row">
+                <span class="filter_label">種類</span>
+                <div class="filter_values"><div class="chip_group" id="lf_categories"></div></div>
+              </div>
+              <div class="filter_row">
+                <span class="filter_label">タグ</span>
+                <div class="filter_values">
+                  <div class="chip_group" id="lf_tags"></div>
+                  <select id="lf_tag_mode" title="複数のタグを選んだときの条件">
+                    <option value="any">いずれかを含む</option>
+                    <option value="all">すべて含む</option>
+                    <option value="none">含まない</option>
+                  </select>
+                </div>
+              </div>
+            </div>
             <div class="filter_row">
               <span class="filter_label">表示</span>
-              <select id="lf_group">
-                <option value="none">グループなし</option>
-                <option value="date">日付ごと</option>
-                <option value="status">状態ごと</option>
-                <option value="parent">親ごと</option>
-                <option value="tag">タグごと</option>
-                <option value="category">種類ごと</option>
-                <option value="person">人ごと</option>
-              </select>
-              <span class="list_count" id="list_count"></span>
-              <span class="spacer"></span>
-              <button type="button" class="small_button" id="lf_save">⭐ 条件を保存</button>
-              <button type="button" class="small_button" id="lf_reset">条件をリセット</button>
-        </div>
+              <div class="filter_values">
+                <select id="lf_group">
+                  <option value="none">グループなし</option>
+                  <option value="date">日付ごと</option>
+                  <option value="status">状態ごと</option>
+                  <option value="parent">親ごと</option>
+                  <option value="tag">タグごと</option>
+                  <option value="category">種類ごと</option>
+                  <option value="person">人ごと</option>
+                </select>
+                <span class="list_count" id="list_count"></span>
+                <span class="spacer"></span>
+                <button type="button" class="small_button" id="lf_save">⭐ 条件を保存</button>
+                <button type="button" class="small_button" id="lf_reset">条件をリセット</button>
+              </div>
+            </div>
           </div>
         </section>
         <section class="list_section">
@@ -317,6 +351,9 @@
       <div class="view" id="view_help" hidden>
         <section class="list_section help_section" id="help_body"></section>
       </div>
+      <div class="view" id="view_licenses" hidden>
+        <section class="list_section help_section licenses_section" id="licenses_body"></section>
+      </div>
     </div>
 
     <aside id="dep_pane" class="detail dep_pane" hidden>
@@ -339,7 +376,7 @@
       <div class="peer_detail" id="peer_detail" hidden></div>
       <div class="detail_body" id="detail_body" hidden>
       <div class="field"><span class="field_label">タイトル</span><input id="detail_title" type="text"></div>
-      <p class="locked_note" id="detail_locked" hidden>完了したタスクの名前・日程・見積もり・担当・次の予定・先に終わらせるタスクは変えられません（未完了に戻すと変えられる）</p>
+      <p class="locked_note" id="detail_locked" hidden title="完了したタスクの名前・日程・見積もり・担当・次の予定・先に終わらせるタスクは、記録として残すため変えられません。メモ・タグ・関連資料・種類は変えられます。状態を未完了に戻すと変えられる">🔒 完了したタスク：名前・日程などは変えられません</p>
       <div class="tag_editor">
         <span class="field_label">タグ</span>
         <div class="tag_box" id="detail_tag_box">
@@ -358,7 +395,7 @@
             <option value="self">自分</option>
             <option value="external">他の人</option>
           </select></div>
-        <div class="field"><span class="field_label">種類</span><select id="detail_category" title="改善＝すでにあるものを良くする・直す作業、Q&A＝問い合わせへの対応。詳細タブで種類ごとに絞り込み・実績の合計を見られる（子は親の種類を引き継ぐ）">
+        <div class="field"><span class="field_label">種類</span><select id="detail_category" title="改善＝すでにあるものを良くする・直す作業、Q&A＝問い合わせへの対応。一覧タブで種類ごとに絞り込み・実績の合計を見られる（子は親の種類を引き継ぐ）">
             <option value="task">タスク</option>
             <option value="improvement">改善</option>
             <option value="qa">Q&amp;A</option>
@@ -375,7 +412,7 @@
           <button type="button" id="detail_progress_clear" class="icon_button" title="進捗を消す（未入力に戻す）">×</button>
         </div>
       </div>
-      <!-- 開始予定日・終了予定日：詳細タブではここに出す。線表ではバーで決めるので「その他」に移す -->
+      <!-- 開始予定日・終了予定日：一覧タブではここに出す。線表ではバーで決めるので「その他」に移す -->
       <div id="detail_dates_main">
         <div class="date_pair" id="detail_dates">
           <div class="field"><span class="field_label">開始予定日</span><input id="detail_planned_start" type="date"></div>
@@ -402,7 +439,7 @@
         <input id="detail_link_input" type="url" placeholder="URL を貼り付け（名前は自動で付く）" autocomplete="off">
       </div>
       <div class="field note_field" id="note_field"><span class="note_head"><span class="field_label">メモ</span><button type="button" class="small_button" id="note_expand" title="メモを大きく広げて書く（Esc でも戻る）">広げる</button></span><textarea id="detail_note" rows="6" spellcheck="false"></textarea></div>
-      <!-- Jira 課題（と線表では開始・終了予定日）は畳んでおく（詳細タブでは開いて出す） -->
+      <!-- Jira 課題（と線表では開始・終了予定日）は畳んでおく（一覧タブでは開いて出す） -->
       <details class="detail_more" id="detail_more">
         <summary><span id="detail_more_label">日程・Jira 課題</span><span class="detail_more_summary" id="detail_more_summary"></span></summary>
         <div id="detail_dates_more"></div>
@@ -430,6 +467,7 @@
   <script src="/work.js"></script>
   <script src="/jira.js"></script>
   <script src="/help.js"></script>
+  <script src="/licenses.js"></script>
   <script src="/database.js"></script>
   <script src="/alerts.js"></script>
   <script src="/clipboard.js"></script>

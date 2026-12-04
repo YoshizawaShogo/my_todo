@@ -1,6 +1,6 @@
 "use strict";
 // 共通部分：状態・API・木の操作・詳細パネル・元に戻す・タブ。
-// 線表は gantt.js、詳細タブは list.js、工数記録タブは work.js、日付の入力は datepicker.js。
+// 線表は gantt.js、一覧タブは list.js、工数記録タブは work.js、日付の入力は datepicker.js。
 
 // ---------- 状態 ----------
 const state = {
@@ -529,14 +529,15 @@ function setup_tag_drop() {
 /// タグの絞り込みボタン（件数付き）。よく使うタグを並べ、選んでいるタグは必ず出す。
 /// 並びきらない分は「ほかのタグ」で、名前で探して選べる
 /// getSelected は最新の選択（配列）を返す関数（絞り込みの条件オブジェクトは差し替わることがあるため）
-function tag_filter_buttons(getSelected, onToggle) {
+/// limit：並べるタグの数（場所が足りないときは呼ぶ側が減らす。選んでいるタグはいつも並べる）
+function tag_filter_buttons(getSelected, onToggle, limit = TAG_FILTER_SHOW) {
   const selected = getSelected();
   // 自分のタグが先、表示している他の人だけが使うタグが後（filter_tags の並び）
   const all = filter_tags();
-  const shown = all.filter((t, i) => i < TAG_FILTER_SHOW || selected.some((n) => same_tag(n, t.name)));
+  const shown = all.filter((t, i) => i < limit || selected.some((n) => same_tag(n, t.name)));
   const rest = all.length - shown.length;
   const chips = shown.map((t) => tag_filter_chip(t, selected, onToggle));
-  if (all.length > TAG_FILTER_SHOW) {
+  if (all.length > limit) {
     chips.push(el("button", {
       type: "button",
       class: "chip tag_more",
@@ -685,8 +686,9 @@ function short_date(ymd) {
   return `${prefix}${m}/${d}(${"日月火水木金土"[weekday_of(ymd)]})`;
 }
 
+/// 日時を画面のほかの場所と同じ形で（「12/3(木) 22:09」）
 function fmt(s) {
-  return s ? s.replace("T", " ").slice(0, 16) : "";
+  return s ? `${short_date(s.slice(0, 10))} ${s.slice(11, 16)}` : "";
 }
 
 const STATUS_LABEL = { todo: "未着手", doing: "作業中", done: "完了" };
@@ -829,6 +831,18 @@ async function add_dependency(preId, postId) {
   toast(`「${state.byId.get(preId)?.title}」→「${state.byId.get(postId)?.title}」をつなぎました（Ctrl+Z で元に戻す）`);
 }
 
+/// 他の人のタスクとのつながり（自分のメモ）。ownSide は自分のタスクが先（"pre"）か後（"post"）か
+async function add_peer_dependency(ownId, peerPath, peerTaskId, ownSide) {
+  await api("POST", "/peer_dependencies", { own_id: ownId, peer_path: peerPath, peer_task_id: peerTaskId, own_side: ownSide });
+  toast("つながりを自分のメモとして追加しました（相手のファイルは変わりません。Ctrl+Z で元に戻す）");
+  await reload();
+}
+
+async function remove_peer_dependency(l) {
+  await api("DELETE", "/peer_dependencies", { own_id: l.own_id, peer_path: l.peer_path, peer_task_id: l.peer_task_id, own_side: l.own_side });
+  await reload();
+}
+
 async function remove_dependency(preId, postId) {
   await api("DELETE", "/dependencies", { pre_id: preId, post_id: postId });
   await reload();
@@ -853,6 +867,7 @@ function render() {
     else if (state.tab === "work") render_work();
     else if (state.tab === "review") render_review();
     else if (state.tab === "jira") render_jira();
+    else if (state.tab === "licenses") render_licenses();
     else render_help();
     mark_cut_rows();
   } catch (e) {
@@ -862,7 +877,7 @@ function render() {
   render_detail();
 }
 
-const TABS = ["gantt", "list", "work", "review", "jira", "help"];
+const TABS = ["gantt", "list", "work", "review", "jira", "help", "licenses"];
 
 function switch_tab(tab) {
   if (state.tab === tab) return;
@@ -1192,11 +1207,20 @@ function render_detail_deps(task) {
     ? [el("span", { class: "field_label" }, "このタスクの後に続くタスク"),
       el("ul", { class: "link_list" }, ...posts.map((p) => item(p, () => remove_dependency(task.id, p.id), dependency_broken(task, p))))]
     : []));
+  // 他の人のタスクとのつながり（自分のメモ）は、自分のつながりの後ろに並べる
+  const peerPre = own_peer_links(task.id, "post"), peerPost = own_peer_links(task.id, "pre");
+  $("detail_deps_pre").append(...peerPre.map(peer_link_item));
+  if (peerPost.length && !posts.length) {
+    $("detail_deps_post").append(el("span", { class: "field_label" }, "このタスクの後に続くタスク"), el("ul", { class: "link_list" }));
+  }
+  $("detail_deps_post").querySelector("ul")?.append(...peerPost.map(peer_link_item));
   const taken = new Set([task.id, ...pres.map((p) => p.id)]);
-  // 候補はまだ終わっていないタスクだけ（完了したものも、名前を入れればつなげる）
+  // 候補はまだ終わっていないタスクだけ（完了したものも、名前を入れればつなげる）。表示している他の人のタスクも後ろに並べる
   $("dep_options").replaceChildren(...state.tasks
     .filter((t) => !taken.has(t.id) && t.status !== "done")
-    .map((t) => el("option", { value: task_option_label(t) })));
+    .map((t) => el("option", { value: task_option_label(t) })),
+  ...peer_dep_candidates().filter((t) => !peerPre.some((l) => l.peer_path === t.peer && l.peer_task_id === t.id))
+    .map((t) => el("option", { value: peer_option_label(t) })));
 }
 
 /// 関連資料の一覧。名前をクリックで開く（新しいタブ）、ダブルクリックで名前を変える、× で外す
@@ -1252,6 +1276,34 @@ let detailMoreTab = null; // 畳める欄（日程・Jira 課題）の開閉を�
 
 
 /// メモ欄を大きく広げる・戻す（広げても同じ textarea なので、保存の仕組みはそのまま）
+// ---------- 吹き出し（表示する人・太さ・要確認・今日すること・データベース・テンプレート） ----------
+// どれも同じ動きにする：開くとほかは閉じる、外をクリックすると閉じる、Esc で閉じる
+const POPUPS = [
+  { opener: "people_button", panel: "people_panel", close: () => { $("people_panel").hidden = true; } },
+  { opener: "legend_load", panel: "load_panel", close: () => { $("load_panel").hidden = true; } },
+  { opener: "legend_button", panel: "legend_panel", close: () => { $("legend_panel").hidden = true; } },
+  { opener: "alert_button", panel: "alert_panel", close: () => toggle_alert_panel(false) },
+  { opener: "today_button", panel: "today_panel", close: () => toggle_today_panel(false) },
+  { opener: "db_button", panel: "db_panel", close: () => toggle_db_panel(false) },
+  { opener: "template_button", panel: "template_panel", close: () => toggle_template_panel(false) },
+];
+
+function open_popups() {
+  return POPUPS.filter((p) => $(p.panel) && !$(p.panel).hidden);
+}
+
+function close_popups(except = null) {
+  for (const p of open_popups()) if (p.panel !== except) p.close();
+}
+
+function setup_popups() {
+  // 開くボタンを押したら、そのボタンの処理より先に、ほかの吹き出しを閉じる
+  document.addEventListener("click", (ev) => {
+    const hit = POPUPS.find((p) => ev.target instanceof Element && ev.target.closest(`#${p.opener}`));
+    if (hit) close_popups(hit.panel);
+  }, true);
+}
+
 function set_note_expanded(on) {
   const field = $("note_field");
   if (field.classList.contains("expanded") === on) return;
@@ -1302,6 +1354,9 @@ function render_detail() {
     input.disabled = locked;
     if (locked) input.dataset.lockedTitle = "1", input.title = why;
     else if (input.dataset.lockedTitle) { delete input.dataset.lockedTitle; input.removeAttribute("title"); }
+    // 変えられない欄に「例：1d…」の薄い字が残ると入力できそうに見えるので、消しておく（戻したら元に戻す）
+    if (input.placeholder && input.dataset.placeholder === undefined) input.dataset.placeholder = input.placeholder;
+    if (input.dataset.placeholder !== undefined) input.placeholder = locked ? "" : input.dataset.placeholder;
     const box = input.closest(".field, .next_action, .links_box");
     if (box) box.title = why;
   }
@@ -1328,8 +1383,8 @@ function render_detail() {
   fill("detail_estimate", task.estimate_min === null ? "" : fmt_hours(task.estimate_min));
   render_detail_progress(task);
   const actual = subtree_actual(task);
-  // 畳める欄（日程・Jira 課題）：タブを切り替えたときだけ開閉を決める（詳細タブでは開く、ほかでは畳む）。中身は畳んでいても見出しに要約を出す。
-  // 開始・終了予定日は、線表ではバーで決めるので畳める欄に、詳細タブでは上に置く
+  // 畳める欄（日程・Jira 課題）：タブを切り替えたときだけ開閉を決める（一覧タブでは開く、ほかでは畳む）。中身は畳んでいても見出しに要約を出す。
+  // 開始・終了予定日は、線表ではバーで決めるので畳める欄に、一覧タブでは上に置く
   if (detailMoreTab !== state.tab) {
     detailMoreTab = state.tab;
     $("detail_more").open = state.tab === "list";
@@ -1367,7 +1422,7 @@ function render_detail() {
   // 場所だけを出す（作った日・着手・完了は「変更の履歴」に出るので、ここでは重ねない）
   const path = path_titles(task);
   // 場所と、記録した工数（結果）。記録がなければ工数の行は出さない
-  const meta = [`場所：${path.length ? path.join(" › ") : task.is_inbox ? "その他" : "線表の最上位"}`];
+  const meta = [path.length ? `親：${path.join(" › ")}` : task.is_inbox ? "置き場所：「その他」" : "親：なし（線表のいちばん上の段）"];
   if (actual) {
     const est = info(task).estimate_min;
     meta.push(`記録した工数：${fmt_effort(actual)}${actual !== task.actual_min ? "（子を含む）" : ""}` +
@@ -1570,13 +1625,41 @@ function setup_detail() {
     if (ev.key !== "Enter" || ev.isComposing) return;
     const label = ev.target.value.trim();
     const pre = state.tasks.find((t) => task_option_label(t) === label) || state.tasks.find((t) => t.title === label);
-    if (!pre) { toast("そのタスクは見つかりません", "error"); return; }
+    const peerPre = pre ? null : peer_dep_candidates().find((t) => peer_option_label(t) === label);
+    if (!pre && !peerPre) { toast("そのタスクは見つかりません", "error"); return; }
     ev.target.value = "";
-    add_dependency(pre.id, state.selectedId);
+    if (pre) add_dependency(pre.id, state.selectedId);
+    else add_peer_dependency(state.selectedId, peerPre.peer, peerPre.id, "post");
   });
 }
 
 /// 文字を入力する欄か（チェックボックスや選択肢にフォーカスがあるときは、アプリのショートカットを効かせる）
+/// ↑↓ でタスクを移るか。線表・一覧タブで、入力欄・選択肢・進捗のバーなど（↑↓ を自分で使うもの）に触っていないとき
+function arrows_move_selection() {
+  if (!["gantt", "list"].includes(state.tab)) return false;
+  const a = document.activeElement;
+  return !a || a === document.body || !a.closest("input, select, textarea, [role=slider], [contenteditable], .detail");
+}
+
+/// 画面に出ている順に、1 つ上・下のタスクを選ぶ（線表なら線表 → 他の人 → 「その他」の順）
+function move_selection(step) {
+  const sel = state.tab === "gantt"
+    ? "#gantt .gantt_row[data-task_id], #gantt .gantt_row[data-peer_key], #inbox_list [data-task_id]"
+    : "#list_table tr[data-task_id], #list_table tr[data-peer_key]";
+  const rows = [...document.querySelectorAll(sel)];
+  if (!rows.length) return;
+  const cur = rows.findIndex((r) => state.peerSel ? r.dataset.peer_key === peer_key(state.peerSel) : Number(r.dataset.task_id) === state.selectedId);
+  const next = rows[cur < 0 ? (step > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, cur + step))];
+  if (next.dataset.peer_key) {
+    const k = next.dataset.peer_key;
+    const i = k.lastIndexOf("#");
+    select_peer({ peer: k.slice(0, i), id: Number(k.slice(i + 1)) });
+  } else {
+    select(Number(next.dataset.task_id));
+  }
+  next.scrollIntoView({ block: "nearest" });
+}
+
 function is_text_entry(node) {
   if (!node) return false;
   if (node.tagName === "TEXTAREA" || node.isContentEditable) return true;
@@ -1592,9 +1675,15 @@ function setup() {
   $("undo_button").addEventListener("click", () => undo_redo("undo"));
   $("redo_button").addEventListener("click", () => undo_redo("redo"));
 
+  setup_popups();
   document.addEventListener("keydown", (ev) => {
     const typing = is_text_entry(document.activeElement);
     const mod = ev.ctrlKey || ev.metaKey;
+    // 吹き出しが開いていれば、Esc はまずそれを閉じる（タスクの選択は外さない）
+    if (ev.key === "Escape" && !ev.isComposing && !datepicker.input && open_popups().length) {
+      close_popups();
+      return;
+    }
     // 入力欄の中では、文字の取り消しとしてブラウザに任せる
     // Ctrl+S：ブラウザの「名前を付けて保存」（HTML のダウンロード）を出さず、自動で保存していることを薄く知らせる。
     // 入力中でも同じ（入力した内容は欄を離れたときに保存される）
@@ -1636,6 +1725,9 @@ function setup() {
       toast("切り取りをやめました");
     } else if (ev.key === "Escape" && !typing && (state.selectedId !== null || state.peerSel)) {
       select(null);
+    } else if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && !mod && !ev.altKey && !ev.shiftKey && arrows_move_selection()) {
+      ev.preventDefault();
+      move_selection(ev.key === "ArrowDown" ? 1 : -1);
     }
   });
 
@@ -1662,7 +1754,7 @@ function setup() {
   }, true);
   // 落とし先（行・見出し）の外に出たら、前後の線や枠の印を消す
   document.addEventListener("dragover", (ev) => {
-    if (dropMark.el && !(ev.target instanceof Element && ev.target.closest("[data-task_id], .gantt_header .gantt_name, #inbox_header"))) clear_drop_marks();
+    if (dropMark.el && !(ev.target instanceof Element && ev.target.closest("[data-task_id], .gantt_header .gantt_name, #inbox_header, .peer_header"))) clear_drop_marks();
   });
   // 画面を閉じたらアプリに知らせる（ほかに開いている画面がなければ、1 分ほどでアプリが終わる）
   window.addEventListener("pagehide", () => { navigator.sendBeacon("/api/bye"); });

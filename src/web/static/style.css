@@ -8,7 +8,7 @@
      青（--accent）　　：操作の色（ボタン・選択・フォーカス）と、作業中のバー・◆。例外：工数記録の積み上げ棒と行の名前は、タスクを見分けるための 16 色（work.js の WORK_COLORS）を順に使う。日付を選ぶカレンダーは土曜を青・日曜を赤にする（見慣れた並びに合わせる）
      薄い青（--bar_todo）：未着手のバー
      灰（--bar_done / --done_fg）：完了（目立たせない）
-     墨（--ink）　　　：今日（今日の線・予定どおりのイナズマ線・今日の日付）と ▶ 次の予定
+     墨（--ink）　　　：今日（今日の線・予定どおりのイナズマ線・今日の日付・今日を見ている間の「今日」ボタン）と ▶ 次の予定
      赤（--danger）　　：遅れ・問題（期限切れ・遅れのイナズマ線・順番が逆・収まらない・詰め込みすぎ・削除）
      緑（--good）　　　：進んでいる・済んでいる（進みのイナズマ線・記録済み・見積もりどおり・Jira 送信済み）
      橙（--warn）　　　：注意（開始遅れ・見積もりなし・要確認・Jira の未紐付け・更新）
@@ -64,17 +64,29 @@ input, select, textarea, button { font: inherit; color: inherit; }
 
 
 
-.tabs { display: flex; gap: 4px; }
+.tabs { display: flex; gap: 12px; }
+/* まとまり（みんな・自分だけ）は枠で囲んで範囲を見せる。見出しは fieldset の legend にして枠の線の上に載せる
+   （線が見出しの幅だけ途切れるので、裏を塗らなくても文字と線が重ならない）。押せるタブと見た目を分ける。色は足さない */
+.tab_group { display: flex; align-items: center; gap: 4px; margin: -8px 0 0; padding: 0 4px 3px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; }
+.tab_group_label {
+  margin-left: 6px; padding: 0 4px;
+  font-size: 10px; line-height: 14px; color: var(--muted);
+  cursor: default; user-select: none;
+}
 .tab {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   padding: 6px 14px;
   border-radius: 6px;
   cursor: pointer;
   color: var(--muted);
 }
-.tab:hover { background: var(--bg); color: var(--text); }
+.tab:hover { border-color: var(--accent); color: var(--text); }
 .tab.active { background: var(--accent_soft); color: var(--accent); font-weight: 600; }
+/* 右上のヘルプはまとまりの枠の外にあるので、データベースのボタンと同じ枠を付けて押せるとわかるようにする */
+.help_tab .tab { border: 1px solid var(--border); background: var(--panel); }
+.help_tab .tab:hover { border-color: var(--accent); }
+.help_tab .tab.active { border-color: var(--accent); background: var(--accent_soft); }
 
 /* ---------- タグとフィルタ ---------- */
 .tag_chip {
@@ -94,6 +106,8 @@ input, select, textarea, button { font: inherit; color: inherit; }
 }
 button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-radius: 11px; }
 .tag_chip.active { border-color: currentColor; font-weight: 600; box-shadow: 0 0 0 1px currentColor; }
+/* 押せるタグ（絞り込みなど）は、乗せるとタグ自身の色で枠が濃くなる */
+button.tag_chip:hover { border-color: currentColor; }
 .tag_chip .remove { border: none; background: none; padding: 0 0 0 2px; color: inherit; cursor: pointer; font-size: 12px; opacity: 0.7; }
 .tag_chip .remove:hover { opacity: 1; }
 .tag_chip .count { opacity: 0.7; font-weight: normal; }
@@ -244,19 +258,27 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
 .actions { display: none; gap: 2px; flex: none; }
 .row:hover .actions, .row.selected .actions { display: flex; }
 
+/* ボタンの決まり（画面全体で揃える）
+   - 操作ボタン（押すと何かが起きる：前の週・追加・表示する人など）：濃い字。文字のボタンは細い枠も付ける
+   - 選択肢（タブ・期間・種類・状態など）：選んでいないものは薄い字、選んでいるものは色付きの地と字
+   - 押せないもの：もっと薄く（乗せても変わらない）
+   - マウスを乗せると、押せるものはすべて枠がその部品の色（色のないものは青）で濃くなる */
 .icon_button, .small_button {
   border: 1px solid transparent;
   background: transparent;
   border-radius: 4px;
   cursor: pointer;
-  color: var(--muted);
+  color: var(--text);
 }
 
 .icon_button { width: 26px; height: 26px; padding: 0; }
-.icon_button:hover, .small_button:hover { border-color: var(--border); color: var(--text); background: var(--panel); }
+.icon_button:hover, .small_button:hover { border-color: var(--accent); color: var(--text); background: var(--panel); }
 .icon_button.danger:hover { color: var(--danger); }
+/* 押しても何も起きないとき（いちばん上の ▲ など）は薄くし、乗せても反応させない */
+.icon_button:disabled { opacity: 0.3; cursor: default; }
+.icon_button:disabled:hover { border-color: transparent; color: inherit; background: none; }
 
-.small_button { font-size: 12px; padding: 2px 8px; font-weight: normal; }
+.small_button { font-size: 12px; padding: 2px 8px; font-weight: normal; border-color: var(--border); }
 
 .detail {
   position: sticky;
@@ -426,10 +448,19 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
 .gantt_head { display: flex; align-items: flex-start; }
 .gantt_head_left { flex: 0 1 auto; min-width: 0; }
 .gantt_legend {
-  flex: 1 1 0; min-width: 280px; margin-left: auto; padding: 8px 24px 0 8px;
-  display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 4px;
+  flex: none; margin-left: auto; padding: 4px 24px 0 8px;
+  display: flex; justify-content: flex-end; align-items: center; gap: 6px;
   font-size: 12px; color: var(--muted); white-space: nowrap;
 }
+.legend_button {
+  padding: 1px 8px; font: inherit; font-size: 12px; color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
+}
+.legend_button:hover { border-color: var(--accent); color: var(--text); }
+.legend_panel { width: 580px; }
+.legend_grid { white-space: normal; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; font-size: 12px; color: var(--text); }
+.legend_grid .legend_bar, .legend_grid .legend_line, .legend_grid .legend_mark { margin-left: 0; }
+.legend_grid .legend_line.dep { margin-right: 8px; }
 .legend_bar { display: inline-block; width: 18px; height: 8px; border-radius: 3px; margin-left: 8px; }
 .legend_bar.todo { background: var(--bar_todo); }
 .legend_line { display: inline-block; width: 18px; height: 0; margin-left: 8px; vertical-align: middle; border-top: 2px solid var(--ink); }
@@ -466,16 +497,19 @@ button.tag_chip { font-size: 12px; line-height: 22px; padding: 0 10px; border-ra
 .people_row .people_name { flex: 1; min-width: 0; padding: 2px 6px; }
 .people_state { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .people_state.bad { color: var(--danger); }
-.people_add_title { font-size: 12px; color: var(--muted); margin-top: 6px; }
+/* 「表示する人」の一覧と「他の人のファイルを足す」は、薄い線で区切って別のまとまりに見せる */
+.people_add_title { font-size: 12px; color: var(--muted); margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
 .people_add { display: flex; flex-wrap: wrap; gap: 6px; }
 .people_add .people_path { flex: 1 1 100%; padding: 4px 6px; }
 .people_add .people_name { flex: 1; padding: 4px 6px; }
-.people_foot { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.people_foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
 .people_foot .small_button { white-space: nowrap; }
 /* 他の人の行（読むだけ） */
 .gantt_row.peer_header .gantt_name { font-weight: 600; gap: 8px; }
 .gantt_row.peer_header { border-top: 1px solid var(--frame); }
+.gantt_row.own_header { border-top: none; }
 .peer_saved { font-size: 11px; font-weight: normal; color: var(--muted); }
+.gantt_row.peer_header .peer_name { cursor: grab; }
 .gantt_row.peer_row, .gantt_row.peer_header { cursor: default; }
 .peer_links { width: auto; max-width: 420px; }
 .peer_links .link_title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -655,6 +689,10 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .filter_text:focus { outline: 2px solid var(--accent); border-color: transparent; }
 .filter_tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .gantt_filter .toggle { margin-left: 4px; }
+/* 絞り込みのまとまり（タグ・種類）。上のタブの「みんな・自分だけ」と同じ、legend で線を途切れさせる枠 */
+.gantt_filter { padding-top: 6px; }
+.chip_frame { display: flex; align-items: center; margin: -7px 0 0; padding: 0 4px 3px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; }
+.chip_frame_label { margin-left: 6px; padding: 0 4px; font-size: 10px; line-height: 12px; color: var(--muted); cursor: default; user-select: none; }
 
 .gantt_name input[type="checkbox"] { flex: none; margin: 0 2px 0 0; }
 .gantt_name .tag_chip { font-size: 10px; line-height: 16px; padding: 0 6px; }
@@ -683,7 +721,7 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .gantt_name[draggable="true"] { cursor: grab; }
 .gantt_name .label, .gantt_name .twisty, .gantt_name input { cursor: pointer; }
 
-/* ---------- 詳細タブ ---------- */
+/* ---------- 一覧タブ ---------- */
 .list_filter_section { padding: 10px 0 12px; }
 .preset_bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 16px 10px; border-bottom: 1px solid var(--border); }
 .preset {
@@ -701,8 +739,11 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .preset.saved .remove { border: none; background: none; color: inherit; opacity: 0.6; cursor: pointer; padding: 0 4px; }
 .preset.saved .remove:hover { opacity: 1; }
 .list_filter { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 0; }
-.filter_row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.filter_label { width: 70px; flex: none; color: var(--muted); font-size: 12px; }
+.filter_row { display: flex; align-items: flex-start; gap: 8px; }
+.filter_label { width: 70px; flex: none; color: var(--muted); font-size: 12px; line-height: 28px; }
+/* 値の側だけで折り返す（折り返した行もラベルの右にそろう） */
+.filter_values { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px; }
+.filter_more { display: flex; flex-direction: column; gap: 8px; }
 .filter_row select, .custom_range input {
   padding: 4px 8px;
   border: 1px solid var(--border);
@@ -717,9 +758,9 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
   padding: 1px 10px;
   font-size: 12px;
   cursor: pointer;
-  color: var(--text);
+  color: var(--muted);
 }
-.chip:hover { border-color: var(--accent); }
+.chip:hover { border-color: var(--accent); color: var(--text); }
 .chip.active { background: var(--accent_soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .list_count { color: var(--muted); font-size: 12px; }
 
@@ -747,6 +788,8 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .list_table .col_next { width: 220px; color: var(--muted); }
 .list_table td.overdue { color: var(--danger); font-weight: 600; }
 .list_table td.today { color: var(--accent); font-weight: 600; }
+.list_table td.late_start { color: var(--warn); font-weight: 600; }
+.list_table td.unset { color: var(--muted); }
 .list_row { cursor: pointer; }
 .list_row:hover td { background: var(--row_hover); }
 .list_row.selected td { background: var(--accent_soft); }
@@ -804,6 +847,9 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .week_day .mark { position: absolute; top: 3px; right: 6px; font-size: 11px; }
 .week_day.ok .mark { color: var(--good); }
 .week_day.partial .mark { color: var(--danger); font-weight: 700; }
+.week_day.missing { border-style: dashed; border-color: var(--warn); }
+.week_day.missing .hours { color: var(--warn); font-size: 12px; font-weight: 600; }
+.week_day.missing .mark { color: var(--warn); font-weight: 700; }
 .week_day.none .hours { color: var(--muted); }
 .work_hours { display: flex; align-items: center; gap: 6px; padding: 0 16px; flex-wrap: wrap; }
 .work_hours input { width: 72px; font-size: 15px; text-align: right; }
@@ -815,7 +861,8 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .work_rows { display: flex; flex-direction: column; padding: 4px 8px; }
 /* 割り振りの積み上げ棒（青の濃淡を順に使う） */
 .work_chart { padding: 4px 24px 8px; }
-.work_chart[hidden] { display: none; }
+.work_bar.empty { align-items: center; padding: 0 10px; border: 1px dashed var(--border); box-sizing: border-box; }
+.work_bar_hint { font-size: 12px; color: var(--muted); }
 .work_bar { display: flex; height: 28px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--panel); }
 .work_seg { min-width: 4px; display: flex; align-items: center; padding: 0 6px; cursor: pointer; overflow: hidden; }
 .work_seg_label { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff; text-shadow: 0 0 2px rgba(0, 0, 0, 0.35); }
@@ -831,10 +878,14 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
   border-radius: 6px;
 }
 .work_row:hover { background: var(--row_hover); }
+.work_row.work_head { font-size: 11px; color: var(--muted); padding-top: 2px; padding-bottom: 2px; }
+.work_row.work_head:hover { background: none; }
+.work_head .span2 { grid-column: span 2; }
+.work_head .right { text-align: right; }
 .work_row.selected { background: var(--accent_soft); }
 .work_row.zero .work_name .title { color: var(--muted); }
 .work_name { min-width: 0; display: flex; align-items: baseline; gap: 8px; cursor: pointer; overflow: hidden; white-space: nowrap; }
-.work_name .title { overflow: hidden; text-overflow: ellipsis; }
+.work_name .title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 
 .work_name .crumb { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 .work_name .reason { flex: none; font-size: 10px; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; }
@@ -963,7 +1014,7 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 
 .gantt_header .gantt_name { gap: 6px; }
 .gantt_header .gantt_name .corner_label { font-weight: 600; }
-.gantt_header .gantt_name .small_button { color: var(--muted); border-color: var(--border); }
+.gantt_header .gantt_name .small_button { border-color: var(--border); }
 .gantt_header .gantt_name .small_button + .small_button { margin-left: 4px; }
 
 /* ---------- Jira タブ ---------- */
@@ -986,7 +1037,8 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 .jira_toolbar { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; flex-wrap: wrap; }
 .jira_toolbar .small_button { border-color: var(--border); }
 .jira_range { font-weight: 600; margin: 0 4px; }
-.small_button:disabled { opacity: 0.5; cursor: default; }
+.small_button:disabled { opacity: 0.3; cursor: default; }
+.small_button:disabled:hover { border-color: var(--border); background: transparent; }
 .jira_table .num, .list_table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .list_table .muted, .jira_table .muted { color: var(--muted); }
 .jira_tasks { color: var(--muted); font-size: 12px; }
@@ -1013,6 +1065,10 @@ a.jira_key:hover { text-decoration: underline; }
 .help_section { padding: 8px 24px 24px; line-height: 1.7; max-width: 900px; }
 .help_section h2 { font-size: 18px; margin: 8px 0 4px; }
 .help_section h3 { font-size: 15px; margin: 22px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.help_section h3 { scroll-margin-top: 72px; }
+.help_toc { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 4px; padding: 8px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.help_toc a { color: var(--accent); text-decoration: none; }
+.help_toc a:hover { text-decoration: underline; }
 .help_section h4 { font-size: 13px; margin: 12px 0 4px; color: var(--muted); }
 .help_section ul { margin: 4px 0; padding-left: 22px; }
 .help_section p { margin: 6px 0; }
@@ -1209,6 +1265,7 @@ a.jira_key:hover { text-decoration: underline; }
 }
 .alert_button:hover { background: var(--row_hover); }
 .alert_button[hidden] { display: none; }
+.alert_button.quiet { border-color: var(--border); color: var(--muted); }
 /* 今日すること：要確認と同じ形で水色 */
 .today_button {
   border: 1px solid var(--today);
@@ -1385,6 +1442,8 @@ a.jira_key:hover { text-decoration: underline; }
 .scale_switch .small_button { border-radius: 0; margin-left: -1px; }
 .scale_switch .small_button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
 .scale_switch .small_button:last-child { border-radius: 0 6px 6px 0; }
+.scale_switch .small_button:not(.active) { color: var(--muted); }
+.scale_switch .small_button:not(.active):hover { color: var(--text); }
 .scale_switch .small_button.active { background: var(--accent); color: #fff; border-color: var(--accent); position: relative; z-index: 1; }
 /* 3 か月：月曜の日付だけを左寄せで出す（1 日の幅より広くはみ出してよい） */
 .gantt_days.scale_quarter .gantt_day .dnum { right: auto; left: 1px; white-space: nowrap; }
@@ -1504,6 +1563,8 @@ body.dep_linking.want_left .gantt_row .dep_dot.left, body.dep_linking.want_right
 }
 body.dep_linking.want_left .dep_dot.left { left: -18px; }
 body.dep_linking.want_right .dep_dot.right { right: -18px; }
+/* 他の人のタスクから運んでいるときは、相手どうしはつながないので相手の行の丸を出さない */
+body.dep_linking.dep_from_peer .gantt_row.peer_row .dep_dot:not(.dep_origin) { display: none; }
 .dep_dot.dep_dot_target { background: var(--accent); transform: scale(1.3); }
 /* 丸の周りも押せるようにして狙いやすくする */
 .dep_dot::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; }
@@ -1603,7 +1664,9 @@ body.dep_linking, body.dep_linking * { cursor: crosshair !important; }
 /* 種類の札：色は増やさず、墨の枠で形を変えて（角ばった札）タグや見積もりの札と見分ける */
 .category_badge { font-size: 11px; color: var(--ink); border: 1px solid var(--ink); border-radius: 3px; padding: 0 5px; margin-left: 4px; white-space: nowrap; font-weight: 600; }
 .group_actual { margin-left: 10px; font-weight: normal; color: var(--muted); font-size: 12px; }
-.estimate_badge { font-size: 11px; color: var(--warn); border: 1px solid currentColor; border-radius: 8px; padding: 0 6px; margin-left: 4px; white-space: nowrap; }
+/* 見積もりなし：数が多くなりがちなので、ほかの警告より控えめに（点線・薄い字） */
+.estimate_badge { font-size: 10px; color: var(--muted); border: 1px dashed var(--border); border-radius: 8px; padding: 0 5px; margin-left: 4px; white-space: nowrap; }
+.list_table td.estimate_missing { color: var(--muted); font-size: 11px; }
 .legend_bar.other { background: repeating-linear-gradient(135deg, var(--panel) 0 3px, var(--bar_todo) 3px 5px); box-shadow: inset 0 0 0 1px var(--muted); }
 
 /* 選んでいるつながり */
@@ -1684,3 +1747,30 @@ body.dep_linking .progress_knob { display: none; }
 .reconcile_unreadable { color: var(--warn); }
 .reconcile_others summary { font-size: 12px; color: var(--muted); cursor: pointer; }
 .reconcile_actions { margin: 6px 0; }
+
+/* 文の中に置く小さなボタン（リンクのように見せる） */
+.link_button { border: none; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; }
+.review_summary .muted { color: var(--muted); }
+.gantt_track .track_hint { position: absolute; z-index: 1; padding: 0 6px; background: var(--panel); left: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); white-space: nowrap; pointer-events: none; }
+
+/* 他の人のタスクとのつながり（自分のメモ） */
+.peer_link_state { font-size: 11px; color: var(--muted); margin-left: 6px; }
+.peer_link .link_title.muted { color: var(--muted); }
+.peer_link_dir { color: var(--muted); font-size: 11px; margin-right: 2px; }
+.peer_memo_hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.peer_list li .icon_button { margin-left: 6px; }
+.peer_value .muted { color: var(--muted); }
+
+/* 「今日」：今の期間に今日が入っている（今日を見ている）間は、今日の線と同じ墨色の太字にする */
+#gantt_today.current, #work_today.current { color: var(--ink); font-weight: 700; }
+
+/* ---------- ライセンス ---------- */
+.licenses_section { max-width: 1100px; }
+.license_overview { columns: 2; }
+.license_block { border-bottom: 1px solid var(--border); padding: 4px 0 10px; scroll-margin-top: 72px; }
+.license_block h4 { color: var(--text); font-size: 14px; }
+.license_used_by { columns: 2; font-size: 13px; }
+.license_used_by li { break-inside: avoid; }
+.license_authors { color: var(--muted); font-size: 12px; }
+.license_block summary { cursor: pointer; color: var(--accent); font-size: 12px; margin-top: 4px; }
+.license_text { white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; max-height: 420px; overflow: auto; margin: 6px 0; }

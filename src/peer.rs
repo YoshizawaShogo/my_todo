@@ -175,7 +175,7 @@ pub fn open(path: &Path) -> Result<(Connection, Stamp), PeerError> {
     Ok((conn, st))
 }
 
-/// 相手のタスク・判定・依存関係。「その他」も含めて返す（線表には出さず、詳細タブにだけ出すのは画面の役目）
+/// 相手のタスク・判定・依存関係。「その他」も含めて返す（線表には出さず、一覧タブにだけ出すのは画面の役目）
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerBoard {
     pub tasks: Vec<Task>,

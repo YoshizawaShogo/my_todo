@@ -1,0 +1,23 @@
+# cargo-about の設定。画面の「ライセンス」に出す一覧（src/web/static/licenses.html。ひな形は about.hbs）を作る:
+#   cargo about generate --locked about.hbs -o src/web/static/licenses.html
+# 依存クレートを足したり更新したりしたら流し直して、出来上がったファイルもコミットする。
+# https://embarkstudios.github.io/cargo-about/
+
+# 配布する Windows 向けの exe に入るものだけ（開発用・ビルド用の依存は exe に入らないので除く）
+targets = ["x86_64-pc-windows-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# deny.toml の [licenses] allow と同じ（寛容なライセンスだけ）
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]

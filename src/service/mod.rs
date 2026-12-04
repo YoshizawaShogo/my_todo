@@ -6,6 +6,7 @@ pub mod analysis_service;
 pub mod calendar;
 pub mod jira_service;
 pub mod link_service;
+pub mod peer_link_service;
 pub mod review_service;
 pub mod task_service;
 pub mod template_service;
@@ -24,8 +25,37 @@ impl std::fmt::Display for ServiceError {
         match self {
             ServiceError::NotFound(id) => write!(f, "タスクが見つかりません: {id}"),
             ServiceError::Invalid(m) => write!(f, "{m}"),
-            ServiceError::Db(e) => write!(f, "データベースエラー: {e}"),
+            ServiceError::Db(e) => match plain_db_message(e) {
+                Some(m) => write!(f, "{m}"),
+                None => write!(f, "データベースエラー: {e}"),
+            },
         }
+    }
+}
+
+/// よく起きるデータベースの失敗を、ふだんの言葉で言い直す（それ以外は元の文のまま）。
+/// ErrorCode は種類が多く増えていくので、知っているものだけを見分ける
+fn plain_db_message(e: &rusqlite::Error) -> Option<&'static str> {
+    use rusqlite::ErrorCode;
+    let code = e.sqlite_error_code()?;
+    if code == ErrorCode::ReadOnly {
+        Some(
+            "データベースに書き込めません。ファイルが読み取り専用になったか、移動・削除されたのかもしれません（OneDrive の同期も確認してください）。my_todo を開き直してください",
+        )
+    } else if code == ErrorCode::DatabaseBusy || code == ErrorCode::DatabaseLocked {
+        Some(
+            "ほかのアプリがデータベースを使っているため、書き込めませんでした。少し待ってからもう一度試してください",
+        )
+    } else if code == ErrorCode::DiskFull {
+        Some("ディスクがいっぱいで保存できませんでした")
+    } else if code == ErrorCode::CannotOpen || code == ErrorCode::SystemIoFailure {
+        Some(
+            "データベースのファイルを読み書きできませんでした。ファイルが移動・削除されていないか確認し、my_todo を開き直してください",
+        )
+    } else if code == ErrorCode::DatabaseCorrupt || code == ErrorCode::NotADatabase {
+        Some("データベースのファイルが壊れているか、my_todo のファイルではありません")
+    } else {
+        None
     }
 }
 

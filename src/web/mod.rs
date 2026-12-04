@@ -344,6 +344,17 @@ const STATIC_FILES: &[(&str, &str, &str)] = &[
         include_str!("static/gantt.js"),
     ),
     ("help.js", "text/javascript", include_str!("static/help.js")),
+    (
+        "licenses.js",
+        "text/javascript",
+        include_str!("static/licenses.js"),
+    ),
+    // 使っているソフトウェアのライセンス（cargo-about で作る。about.toml を参照）
+    (
+        "licenses.html",
+        "text/html; charset=utf-8",
+        include_str!("static/licenses.html"),
+    ),
     ("jira.js", "text/javascript", include_str!("static/jira.js")),
     ("list.js", "text/javascript", include_str!("static/list.js")),
     ("work.js", "text/javascript", include_str!("static/work.js")),
