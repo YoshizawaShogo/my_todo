@@ -171,9 +171,6 @@ function draw_work() {
     box.replaceChildren(...parts);
   }
   draw_work_chart(minutes);
-  if (worked > 0 && total === 0 && work.rows.length) {
-    box.append(el("p", { class: "empty_hint warn" }, "割合がすべて 0 です。スライダーで振り分けてください。"));
-  }
   // 消したタスクの分などで、記録の合計が勤務時間に足りないとき
   if (work.day.worked_min !== null && work.day.allocated_min !== work.day.worked_min && total > 0 && !work.saveTimer) {
     box.append(el("p", { class: "empty_hint warn" }, `振り分け済み ${fmt_hours(work.day.allocated_min)} が勤務時間と合っていません。割合を動かすと計算し直します。`));
@@ -217,8 +214,11 @@ function draw_work_chart(minutes) {
   });
   // 棒が後から出ると下の行（スライダー）がずれるので、振り分けがなくても同じ高さの空の棒を出しておく
   if (!(worked > 0) || !items.length) {
-    const hint = worked > 0 ? "割合を付けると、ここに振り分けが出ます" : "勤務時間を入れて割合を付けると、ここに振り分けが出ます";
-    box.replaceChildren(el("div", { class: "work_bar empty" }, el("span", { class: "work_bar_hint" }, hint)));
+    // 勤務時間があって行もあるのに割合がすべて 0 のときは、振り分けを促す（下に別の行を足すとずれるので、この枠の中に出す）
+    const allZero = worked > 0 && work.rows.length > 0 && !work.rows.some((r) => r.weight > 0);
+    const hint = allZero ? "割合がすべて 0 です。下のスライダーで振り分けてください"
+      : worked > 0 ? "割合を付けると、ここに振り分けが出ます" : "勤務時間を入れて割合を付けると、ここに振り分けが出ます";
+    box.replaceChildren(el("div", { class: "work_bar empty" }, el("span", { class: "work_bar_hint" + (allZero ? " warn" : "") }, hint)));
     return;
   }
   const segs = items.map((x) => {
