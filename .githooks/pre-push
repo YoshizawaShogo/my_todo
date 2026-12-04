@@ -1,0 +1,8 @@
+#!/bin/bash
+# push の前に、時間のかかる確認を流す（CI と同じもの。cargo audit は CI だけで流す）
+set -euo pipefail
+
+cargo clippy --all-targets --all-features --target x86_64-pc-windows-gnu -- -D warnings
+cargo test
+cargo deny check
+scripts/check-third-party-licenses.sh
