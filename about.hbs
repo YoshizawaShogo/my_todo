@@ -1,4 +1,4 @@
-<!-- 画面の「ライセンス」に出す中身。cargo-about で作る（about.toml の先頭のコマンド）。このファイルを直したら流し直す -->
+<!-- 画面の「ライセンス」に出す中身。同じライセンスのまとまりは並んで出るので、件数のリンクはその最初（first_of_kind）に飛ばす。cargo-about で作る（about.toml の先頭のコマンド）。このファイルを直したら流し直す -->
 <p>my_todo は、多くのオープンソースのソフトウェアの上に作られています。作者のみなさんに感謝します。</p>
 <p>my_todo 自体は MIT OR Apache-2.0 で配布しています。下は、このアプリ（Windows 向けの exe）に組み込まれているソフトウェアと、その著作権の表示・ライセンスです。</p>
 
@@ -13,7 +13,7 @@
 
 <h3>Rust のクレート</h3>
 {{#each licenses}}
-<section class="license_block" id="license-{{id}}">
+<section class="license_block"{{#if first_of_kind}} id="license-{{id}}"{{/if}}>
   <h4>{{name}}</h4>
   <ul class="license_used_by">
   {{#each used_by}}
