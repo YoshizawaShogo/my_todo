@@ -189,8 +189,9 @@ src/file_dialog.rs      Windows の「ファイルを開く」画面
 src/link_title.rs       関連資料のページの名前（<title>）を取る
 assets/                 exe のアイコン（scripts/make_icon.py で作る）
 build.rs                Windows 向けのときアイコンのリソースを渡すだけ
+.github/workflows/ci.yml GitHub の CI（push・PR ごと）：fmt・clippy（Linux 向けと Windows 向け）・テスト・cargo deny・cargo audit・ライセンスの一覧が今の依存に合っているか・画面の JS の構文
 src/web/static/         画面（共通は app.js、線表は gantt.js、一覧タブは list.js、工数記録は work.js、振り返りは review.js、Jira は jira.js、ヘルプは help.js、日付の入力は datepicker.js、要確認・今日することは alerts.js、テンプレートは templates.js、コピー・貼り付けは clipboard.js、データベースの切り替えは database.js、ライセンスは licenses.js と licenses.html）
-about.toml・about.hbs    ライセンスの一覧（src/web/static/licenses.html）を cargo-about で作る設定とひな形。依存を変えたら about.toml の先頭のコマンドで作り直してコミットする。Rust 標準ライブラリと mingw-w64 の実行時ライブラリ（exe に組み込まれるがクレートではない）は about.hbs に手で書いてある
+about.toml・about.hbs    ライセンスの一覧（src/web/static/licenses.html）を cargo-about で作る設定とひな形。依存を変えたら about.toml の先頭のコマンドで作り直してコミットする（作り直し忘れは scripts/check-third-party-licenses.sh と CI で見つける）。Rust 標準ライブラリと mingw-w64 の実行時ライブラリ（exe に組み込まれるがクレートではない）は about.hbs に手で書いてある
 ```
 
 #### REST API

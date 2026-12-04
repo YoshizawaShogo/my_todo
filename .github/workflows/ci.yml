@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+# 同一ブランチ / PR への連続 push では進行中の旧ランをキャンセルし、最新の push だけを実行する。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          # 配布するのは Windows 向けの exe なので、Windows 向けにも clippy をかける（win モジュールなど cfg(windows) のコード）
+          target: x86_64-unknown-linux-gnu, x86_64-pc-windows-gnu
+
+      # Windows 向けのビルドスクリプト（aws-lc-sys の C のコードなど）に使う mingw のコンパイラ
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo install cargo-deny --locked
+      - run: cargo install cargo-audit --locked
+      - run: cargo install cargo-about --locked --features cli
+
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo clippy --all-targets --all-features --target x86_64-pc-windows-gnu -- -D warnings
+      - run: cargo test
+      - run: cargo deny check
+      - run: cargo audit
+      - run: scripts/check-third-party-licenses.sh
+      # 画面の JavaScript の書き間違い（構文エラー）を見つける
+      - run: for f in src/web/static/*.js; do node --check "$f"; done

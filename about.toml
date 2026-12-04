@@ -1,5 +1,5 @@
 # cargo-about の設定。画面の「ライセンス」に出す一覧（src/web/static/licenses.html。ひな形は about.hbs）を作る:
-#   cargo about generate --locked about.hbs -o src/web/static/licenses.html
+#   cargo about generate --offline --locked --fail about.hbs -o src/web/static/licenses.html
 # 依存クレートを足したり更新したりしたら流し直して、出来上がったファイルもコミットする。
 # https://embarkstudios.github.io/cargo-about/
 
