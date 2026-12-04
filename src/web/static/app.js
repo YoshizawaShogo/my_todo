@@ -312,6 +312,17 @@ function tag_style(name) {
 /// タグのチップ。active(name) が真のものは強調、クリックで onToggle(name)
 /// タスクの行に付いているタグ。taskId を渡すと、ドラッグしてゴミ箱に入れるとそのタスクから外せる
 /// （ほかのタスクの行に落とすと、そのタスクにも付く）
+/// 行に並べるタグをまとめる箱。場所が足りないときはタスク名を優先して、タグの方を先に縮める（入りきらない分は隠し、
+/// 端を薄くして続きがあるとわかるようにする。全部の名前は乗せると出る）
+function row_tags(tags, chips) {
+  return tags.length ? [el("span", { class: "row_tags", title: `タグ：${tags.join("・")}` }, ...chips)] : [];
+}
+
+/// 入りきらないタグの箱に印を付ける（端を薄くする）。描いたあとに呼ぶ
+function mark_clipped_tags(root = document) {
+  root.querySelectorAll(".row_tags").forEach((b) => b.classList.toggle("clipped", b.scrollWidth > b.clientWidth + 1));
+}
+
 function tag_chips(tags, active, onToggle, taskId = null) {
   return tags.map((name) => {
     const chip = el("span", {
@@ -870,6 +881,7 @@ function render() {
     else if (state.tab === "licenses") render_licenses();
     else render_help();
     mark_cut_rows();
+    mark_clipped_tags();
   } catch (e) {
     console.error(e);
     toast(`画面の描画でエラーが起きました：${e.message}`, "error");

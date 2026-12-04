@@ -541,7 +541,7 @@ function peer_row(t, depth, hasKids, key, pinfo, kids, shown, ctx) {
     el("span", { class: "label", title: t.title + (t.note ? `\n\n${t.note}` : "") }, t.title),
     ...category_badge(t),
     ...peer_link_mark(t),
-    ...t.tags.map((n) => el("span", { class: "tag_chip", style: tag_style(n) }, n))));
+    ...row_tags(t.tags, t.tags.map((n) => el("span", { class: "tag_chip", style: tag_style(n) }, n)))));
 
   const track = el("div", { class: "gantt_track", style: `width:${width}px` });
   const place = (node, s, e) => {

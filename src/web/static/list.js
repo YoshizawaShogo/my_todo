@@ -379,7 +379,7 @@ function list_row(t, today) {
     el("div", { class: "title_line" }, title,
       ...category_badge(t),
       ...link_mark(t),
-      ...tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); })),
+      ...row_tags(t.tags, tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); }))),
     el("div", { class: "crumb" }, path.length ? path.join(" › ") : t.is_inbox ? "その他" : ""));
 
   let diff = null;
@@ -534,7 +534,7 @@ function peer_list_row(t, today) {
       el("div", { class: "title_line" }, el("span", { class: "title" }, t.title),
         ...category_badge(t),
         ...link_mark(t),
-        ...tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); })),
+        ...row_tags(t.tags, tag_chips(t.tags, (n) => list.filter.tags.some((x) => same_tag(x, n)), (n) => { toggle_in(list.filter.tags, n); list.filter.untagged = false; save_list_filter(); }))),
       el("div", { class: "crumb" }, el("span", { class: "peer_who" }, peer_name(t.peer)), path.length ? ` › ${path.join(" › ")}` : t.is_inbox ? " › その他" : "")),
     el("td", { class: "col_status" }, el("span", { class: "status_badge " + t.status }, STATUS_LABEL[t.status])),
     progress_cell(t),

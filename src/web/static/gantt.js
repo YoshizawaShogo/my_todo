@@ -542,6 +542,7 @@ function render_gantt() {
   scroll.scrollTop = keepTop;
   draw_dependency_arrows(grid, rowsEl, ctx);
   draw_peer_dependency_arrows(grid, rowsEl, ctx, peerDrawn);
+  mark_clipped_tags($("view_gantt"));
   // イナズマ線は矢印より上に描く（線は押せないので、矢印のクリックは邪魔しない）
   if (gantt.filter.hideDone) draw_progress_line(grid, rowsEl, ctx, peerDrawn);
   render_inbox_pane();
@@ -892,7 +893,7 @@ function inbox_row(t, depth, hasKids) {
     ...category_badge(t),
     ...estimate_badge(t),
     ...link_mark(t),
-    ...tag_chips(t.tags, (n) => gantt.filter.tags.some((x) => same_tag(x, n)), toggle_gantt_tag, t.id),
+    ...row_tags(t.tags, tag_chips(t.tags, (n) => gantt.filter.tags.some((x) => same_tag(x, n)), toggle_gantt_tag, t.id)),
     ...(dates.length ? [el("span", { class: "date_chip" }, dates.join(" "))] : []),
     el("span", { class: "row_actions" },
       icon_button("➕", "子タスクを追加", () => begin_add(t.id), "emoji"),
@@ -937,7 +938,7 @@ function gantt_row(r, ctx) {
     ...category_badge(t),
     ...estimate_badge(t),
     ...link_mark(t),
-    ...tag_chips(t.tags, (n) => gantt.filter.tags.some((x) => same_tag(x, n)), toggle_gantt_tag, t.id),
+    ...row_tags(t.tags, tag_chips(t.tags, (n) => gantt.filter.tags.some((x) => same_tag(x, n)), toggle_gantt_tag, t.id)),
     el("span", { class: "row_actions" },
       icon_button("➕", "子タスクを追加", () => begin_add(t.id), "emoji"),
       icon_button("🗑️", "このタスクを削除（子も一緒に消えます）", () => remove(t.id), "emoji danger")));

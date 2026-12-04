@@ -696,6 +696,9 @@ body.drag_create, body.drag_create * { cursor: crosshair !important; }
 
 .gantt_name input[type="checkbox"] { flex: none; margin: 0 2px 0 0; }
 .gantt_name .tag_chip { font-size: 10px; line-height: 16px; padding: 0 6px; }
+/* 行のタグの箱：場所が足りないときはタスク名より先に縮み、入りきらない分は隠す（端を薄くして続きがあると示す） */
+.row_tags { display: flex; align-items: center; gap: 4px; flex: 0 1000 auto; min-width: 0; overflow: hidden; }
+.row_tags.clipped { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); }
 .gantt_name .label { flex: 0 1 auto; min-width: 0; }
 .row_actions { display: none; margin-left: auto; gap: 0; flex: none; }
 .row_actions .icon_button { width: 22px; height: 22px; font-size: 12px; }
