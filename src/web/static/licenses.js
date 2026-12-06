@@ -1,19 +1,34 @@
 "use strict";
-// ライセンスタブ。このアプリが使っているソフトウェアと、その著作権の表示・ライセンスの文を出す。
-// 中身は cargo-about で作って exe に埋め込んだ licenses.html（ひな形は about.hbs。作り方は about.toml の先頭）
+// ライセンスタブ。上に my_todo 自体のライセンス（リポジトリの LICENSE-MIT・LICENSE-APACHE をそのまま）、
+// その下に使っているソフトウェアと、その著作権の表示・ライセンスの文を出す。
+// 使っているソフトウェアの部分は cargo-about で作って exe に埋め込んだ licenses.html（ひな形は about.hbs。作り方は about.toml の先頭）
 
-let licensesHtml = null;
+let licensesParts = null; // { html, mit, apache }
 
 function render_licenses() {
   const body = $("licenses_body");
-  if (licensesHtml === null) {
+  if (licensesParts === null) {
     body.replaceChildren(el("p", { class: "empty_hint" }, "読み込んでいます…"));
-    fetch("/licenses.html").then((r) => r.text()).then((t) => { licensesHtml = t; render_licenses(); })
+    const text = (path) => fetch(path).then((r) => { if (!r.ok) throw new Error(path); return r.text(); });
+    Promise.all([text("/licenses.html"), text("/LICENSE-MIT"), text("/LICENSE-APACHE")])
+      .then(([html, mit, apache]) => { licensesParts = { html, mit, apache }; render_licenses(); })
       .catch(() => body.replaceChildren(el("p", { class: "empty_hint warn" }, "ライセンスの一覧を読み込めませんでした")));
     return;
   }
   if (body.dataset.drawn) return; // 中身は変わらないので一度だけ入れる（開いた本文を閉じないように）
   body.dataset.drawn = "1";
+  const own = (title, file, textBody) => el("details", { class: "license_own" },
+    el("summary", {}, `${title}（${file}）`),
+    el("pre", { class: "license_text" }, textBody));
+  const rest = el("div");
   // アプリに埋め込んだ自分のファイルなので、そのまま HTML として入れる（クレートの名前などは cargo-about が escape 済み）
-  body.innerHTML = `<h2>ライセンス</h2>${licensesHtml}`;
+  rest.innerHTML = licensesParts.html;
+  body.replaceChildren(
+    el("h2", {}, "ライセンス"),
+    el("section", { class: "license_block" },
+      el("h3", {}, "my_todo のライセンス"),
+      el("p", {}, "my_todo は、MIT License と Apache License 2.0 のどちらかを選んで使えます（MIT OR Apache-2.0）。"),
+      own("MIT License", "LICENSE-MIT", licensesParts.mit),
+      own("Apache License 2.0", "LICENSE-APACHE", licensesParts.apache)),
+    rest);
 }

@@ -349,6 +349,17 @@ const STATIC_FILES: &[(&str, &str, &str)] = &[
         "text/javascript",
         include_str!("static/licenses.js"),
     ),
+    // my_todo 自体のライセンス（リポジトリのものをそのまま。ライセンスタブに出す）
+    (
+        "LICENSE-MIT",
+        "text/plain; charset=utf-8",
+        include_str!("../../LICENSE-MIT"),
+    ),
+    (
+        "LICENSE-APACHE",
+        "text/plain; charset=utf-8",
+        include_str!("../../LICENSE-APACHE"),
+    ),
     // 使っているソフトウェアのライセンス（cargo-about で作る。about.toml を参照）
     (
         "licenses.html",

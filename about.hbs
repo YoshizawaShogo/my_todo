@@ -1,8 +1,9 @@
-<!-- 画面の「ライセンス」に出す中身。同じライセンスのまとまりは並んで出るので、件数のリンクはその最初（first_of_kind）に飛ばす。cargo-about で作る（about.toml の先頭のコマンド）。このファイルを直したら流し直す -->
+<!-- 画面の「ライセンス」に出す、使っているソフトウェアの部分（my_todo 自体のライセンスは licenses.js がリポジトリの LICENSE-MIT・LICENSE-APACHE から前に足す）。同じライセンスのまとまりは並んで出るので、件数のリンクはその最初（first_of_kind）に飛ばす。cargo-about で作る（about.toml の先頭のコマンド）。このファイルを直したら流し直す -->
+<h3>使っているソフトウェア</h3>
 <p>my_todo は、多くのオープンソースのソフトウェアの上に作られています。作者のみなさんに感謝します。</p>
-<p>my_todo 自体は MIT OR Apache-2.0 で配布しています。下は、このアプリ（Windows 向けの exe）に組み込まれているソフトウェアと、その著作権の表示・ライセンスです。</p>
+<p>下は、このアプリ（Windows 向けの exe）に組み込まれているソフトウェアと、その著作権の表示・ライセンスです。</p>
 
-<h3>ライセンスごとの件数</h3>
+<h4>ライセンスごとの件数</h4>
 <ul class="license_overview">
 {{#each overview}}
   <li><a href="#license-{{id}}">{{name}}</a>（{{count}} 件）</li>
@@ -11,10 +12,10 @@
   <li><a href="#license-mingw">mingw-w64 の実行時ライブラリ</a></li>
 </ul>
 
-<h3>Rust のクレート</h3>
+<h4>Rust のクレート</h4>
 {{#each licenses}}
 <section class="license_block"{{#if first_of_kind}} id="license-{{id}}"{{/if}}>
-  <h4>{{name}}</h4>
+  <h5>{{name}}</h5>
   <ul class="license_used_by">
   {{#each used_by}}
     <li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}" target="_blank" rel="noopener noreferrer">{{crate.name}} {{crate.version}}</a>{{#if crate.authors}}<span class="license_authors">（{{#each crate.authors}}{{#if @index}}, {{/if}}{{this}}{{/each}}）</span>{{/if}}</li>
@@ -24,16 +25,16 @@
 </section>
 {{/each}}
 
-<h3>そのほか exe に組み込まれているもの</h3>
+<h4>そのほか exe に組み込まれているもの</h4>
 <section class="license_block" id="license-rust-std">
-  <h4>Rust 標準ライブラリ（MIT OR Apache-2.0）</h4>
+  <h5>Rust 標準ライブラリ（MIT OR Apache-2.0）</h5>
   <ul class="license_used_by">
     <li><a href="https://github.com/rust-lang/rust" target="_blank" rel="noopener noreferrer">Rust standard library</a><span class="license_authors">（The Rust Project Developers）</span></li>
   </ul>
   <p>Copyright (c) The Rust Project Developers. MIT License と Apache License 2.0 の文は上の一覧にあります。標準ライブラリが使っているソフトウェアの表示は <a href="https://github.com/rust-lang/rust/blob/master/COPYRIGHT" target="_blank" rel="noopener noreferrer">Rust の COPYRIGHT</a> にあります。</p>
 </section>
 <section class="license_block" id="license-mingw">
-  <h4>mingw-w64 の実行時ライブラリ（winpthreads・起動の処理）</h4>
+  <h5>mingw-w64 の実行時ライブラリ（winpthreads・起動の処理）</h5>
   <ul class="license_used_by">
     <li><a href="https://www.mingw-w64.org/" target="_blank" rel="noopener noreferrer">mingw-w64 runtime</a><span class="license_authors">（mingw-w64 project）</span></li>
   </ul>

@@ -1772,7 +1772,8 @@ body.dep_linking .progress_knob { display: none; }
 .licenses_section { max-width: 1100px; }
 .license_overview { columns: 2; }
 .license_block { border-bottom: 1px solid var(--border); padding: 4px 0 10px; scroll-margin-top: 72px; }
-.license_block h4 { color: var(--text); font-size: 14px; }
+.license_block h5 { color: var(--text); font-size: 14px; margin: 12px 0 4px; }
+.license_own summary { cursor: pointer; color: var(--accent); font-size: 13px; margin-top: 4px; }
 .license_used_by { columns: 2; font-size: 13px; }
 .license_used_by li { break-inside: avoid; }
 .license_authors { color: var(--muted); font-size: 12px; }
