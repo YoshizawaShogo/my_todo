@@ -3,6 +3,8 @@ name = "my_todo"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+# crates.io には出さない（cargo-about がこのクレートを使っているソフトウェアの一覧に入れないように。about.toml の private）
+publish = false
 
 [dependencies]
 axum = "0.8.9"

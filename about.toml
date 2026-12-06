@@ -7,6 +7,8 @@
 targets = ["x86_64-pc-windows-gnu"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
+# my_todo 自身（publish = false）は使っているソフトウェアに入れない。自分のライセンスは licenses.js が上に出す
+private = { ignore = true }
 # deny.toml の [licenses] allow と同じ（寛容なライセンスだけ）
 accepted = [
     "MIT",

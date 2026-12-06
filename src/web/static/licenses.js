@@ -3,6 +3,7 @@
 // その下に使っているソフトウェアと、その著作権の表示・ライセンスの文を出す。
 // 使っているソフトウェアの部分は cargo-about で作って exe に埋め込んだ licenses.html（ひな形は about.hbs。作り方は about.toml の先頭）
 
+const SOURCE_URL = "https://github.com/YoshizawaShogo/my_todo";
 let licensesParts = null; // { html, mit, apache }
 
 function render_licenses() {
@@ -28,6 +29,8 @@ function render_licenses() {
     el("section", { class: "license_block" },
       el("h3", {}, "my_todo のライセンス"),
       el("p", {}, "my_todo は、MIT License と Apache License 2.0 のどちらかを選んで使えます（MIT OR Apache-2.0）。"),
+      el("p", {}, "ソースコード：",
+        el("a", { href: SOURCE_URL, target: "_blank", rel: "noopener noreferrer" }, SOURCE_URL)),
       own("MIT License", "LICENSE-MIT", licensesParts.mit),
       own("Apache License 2.0", "LICENSE-APACHE", licensesParts.apache)),
     rest);
