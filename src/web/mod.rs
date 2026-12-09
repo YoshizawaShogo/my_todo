@@ -345,6 +345,11 @@ const STATIC_FILES: &[(&str, &str, &str)] = &[
     ),
     ("help.js", "text/javascript", include_str!("static/help.js")),
     (
+        "history.js",
+        "text/javascript",
+        include_str!("static/history.js"),
+    ),
+    (
         "licenses.js",
         "text/javascript",
         include_str!("static/licenses.js"),

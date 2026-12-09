@@ -1770,6 +1770,16 @@ body.dep_linking .progress_knob { display: none; }
 
 /* ---------- ライセンス ---------- */
 .licenses_section { max-width: 1100px; }
+.history_hint { color: var(--muted); font-size: 13px; }
+.history_list { list-style: none; margin: 0; padding: 0 !important; }
+.history_row { display: flex; gap: 12px; align-items: baseline; padding: 2px 0; font-size: 13px; border-bottom: 1px solid var(--border); }
+.history_time { color: var(--muted); font-variant-numeric: tabular-nums; width: 3.2em; flex-shrink: 0; }
+.history_label { padding: 0 5px; border: 1px solid transparent; }
+.history_open { font: inherit; color: var(--text); background: none; border: 1px solid transparent; border-radius: 4px; padding: 0 5px; text-align: left; cursor: pointer; }
+.history_open:hover { border-color: var(--accent); }
+.history_row.undone, .history_row.undone .history_open { color: var(--muted); }
+.history_row.undone .history_open, .history_row.undone .history_label { text-decoration: line-through; }
+.history_now { margin: 14px 0 0; padding-top: 2px; border-top: 2px solid var(--accent); color: var(--accent); font-size: 12px; font-weight: 600; }
 .license_overview { columns: 2; }
 .license_block { border-bottom: 1px solid var(--border); padding: 4px 0 10px; scroll-margin-top: 72px; }
 .license_block h5 { color: var(--text); font-size: 14px; margin: 12px 0 4px; }

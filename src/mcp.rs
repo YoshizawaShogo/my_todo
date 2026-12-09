@@ -718,18 +718,23 @@ fn run_tool(conn: &Connection, name: &str, args: &Value) -> ToolResult {
             let parent_id = args.get("parent_id").and_then(Value::as_i64);
             let to_tasks = arg_bool(args, "to_tasks");
             let patch = patch_from_args(args)?;
-            let task = svc(undo_service::record(conn, &label, |c| {
-                let t = task_service::create_task(
-                    c,
-                    NewTask {
-                        title,
-                        parent_id,
-                        note: None,
-                        inbox: Some(!to_tasks),
-                    },
-                )?;
-                task_service::update_task(c, t.id, patch)
-            }))?;
+            let task = svc(undo_service::record_for(
+                conn,
+                &label,
+                |t: &Task| Some(t.id),
+                |c| {
+                    let t = task_service::create_task(
+                        c,
+                        NewTask {
+                            title,
+                            parent_id,
+                            note: None,
+                            inbox: Some(!to_tasks),
+                        },
+                    )?;
+                    task_service::update_task(c, t.id, patch)
+                },
+            ))?;
             task_result(conn, task.id)
         }
         Tool::UpdateTask => {
@@ -737,9 +742,12 @@ fn run_tool(conn: &Connection, name: &str, args: &Value) -> ToolResult {
             let current = svc(task_service::get_task(conn, id))?;
             let patch = patch_from_args(args)?;
             let label = format!("AI:「{}」の変更", current.title);
-            svc(undo_service::record(conn, &label, |c| {
-                task_service::update_task(c, id, patch)
-            }))?;
+            svc(undo_service::record_for(
+                conn,
+                &label,
+                |_| Some(id),
+                |c| task_service::update_task(c, id, patch),
+            ))?;
             task_result(conn, id)
         }
         Tool::MoveTask => {
@@ -754,9 +762,12 @@ fn run_tool(conn: &Connection, name: &str, args: &Value) -> ToolResult {
                     .map(|i| i as usize),
             };
             let label = format!("AI:「{}」の移動", current.title);
-            svc(undo_service::record(conn, &label, |c| {
-                task_service::move_task(c, id, target)
-            }))?;
+            svc(undo_service::record_for(
+                conn,
+                &label,
+                |_| Some(id),
+                |c| task_service::move_task(c, id, target),
+            ))?;
             task_result(conn, id)
         }
         Tool::DeleteTask => {
@@ -793,9 +804,12 @@ fn run_tool(conn: &Connection, name: &str, args: &Value) -> ToolResult {
             let title = arg_str(args, "title").unwrap_or("");
             let task = svc(task_service::get_task(conn, task_id))?;
             let label = format!("AI:「{}」に関連資料を追加", task.title);
-            svc(undo_service::record(conn, &label, |c| {
-                link_service::add_link(c, task_id, url, title)
-            }))?;
+            svc(undo_service::record_for(
+                conn,
+                &label,
+                |_| Some(task_id),
+                |c| link_service::add_link(c, task_id, url, title),
+            ))?;
             task_result(conn, task_id)
         }
         Tool::RenameLink => {

@@ -5,8 +5,9 @@
 //! 画面・MCP のどの入口から変更しても、`record` で包めば元に戻せる。
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 
-use super::{ServiceError, ServiceResult, Tx};
+use super::{ServiceError, ServiceResult, Tx, now_text};
 
 /// 元に戻せる操作の数の上限
 const MAX_STEPS: i64 = 200;
@@ -47,6 +48,17 @@ pub fn record<T>(
     label: &str,
     f: impl FnOnce(&Connection) -> ServiceResult<T>,
 ) -> ServiceResult<T> {
+    record_for(conn, label, |_| None, f)
+}
+
+/// `record` と同じ。1 つのタスクの操作なら、そのタスクを履歴に添える（「操作履歴」タブで押すと開く）。
+/// `task_of` は `f` の結果からタスクの番号を取り出す（足したタスクのように、終わるまで番号が決まらないもののため）
+pub fn record_for<T>(
+    conn: &Connection,
+    label: &str,
+    task_of: impl FnOnce(&T) -> Option<i64>,
+    f: impl FnOnce(&Connection) -> ServiceResult<T>,
+) -> ServiceResult<T> {
     // 1 回の操作はまるごと成功させるか、まるごと取り消す（途中で失敗したら記録ごと残さない）
     let tx = Tx::begin(conn)?;
     let step: i64 = tx.query_row(
@@ -73,8 +85,8 @@ pub fn record<T>(
     if recorded {
         tx.execute("DELETE FROM undo_journal WHERE stack = ?1", [Stack::Redo])?;
         tx.execute(
-            "INSERT OR REPLACE INTO undo_step (step, label) VALUES (?1, ?2)",
-            params![step, label],
+            "INSERT OR REPLACE INTO undo_step (step, label, at, task_id) VALUES (?1, ?2, ?3, ?4)",
+            params![step, label, now_text(), task_of(&value)],
         )?;
         // 古いステップを捨てる
         tx.execute(
@@ -89,6 +101,42 @@ pub fn record<T>(
     }
     tx.commit()?;
     Ok(value)
+}
+
+/// 「操作履歴」タブの 1 行（元に戻せる・やり直せる操作 1 回分）
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HistoryItem {
+    pub step: i64,
+    pub label: String,
+    /// 行った日時（記録し始める前の操作は null）
+    pub at: Option<String>,
+    /// 1 つのタスクの操作なら、そのタスク（消したタスクのこともある）
+    pub task_id: Option<i64>,
+    /// 元に戻した（やり直しの山にある）操作
+    pub undone: bool,
+}
+
+/// 元に戻せる・やり直せる操作の一覧。新しい順（やり直しの山は、いま戻せる操作より上に来る）。見るだけ
+pub fn history(conn: &Connection) -> ServiceResult<Vec<HistoryItem>> {
+    let mut stmt = conn.prepare(
+        "SELECT s.step, s.label, s.at, s.task_id, j.stack FROM undo_step s \
+         JOIN (SELECT DISTINCT step, stack FROM undo_journal) j ON j.step = s.step \
+         ORDER BY s.step DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let stack: Stack = r.get(4)?;
+        Ok(HistoryItem {
+            step: r.get(0)?,
+            label: r.get(1)?,
+            at: r.get(2)?,
+            task_id: r.get(3)?,
+            undone: match stack {
+                Stack::Undo => false,
+                Stack::Redo => true,
+            },
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// 直前の操作を元に戻す。戻せたときは操作の名前を返す
@@ -377,5 +425,61 @@ mod tests {
         assert!(r.is_err());
         // 直前の「a の追加」が戻る
         assert_eq!(undo(&conn).unwrap().as_deref(), Some("追加"));
+    }
+
+    /// 履歴：新しい順に、時刻とタスクを添えて出る。戻した操作は undone になり、新しい操作で消える
+    #[test]
+    fn history_lists_steps_with_time_task_and_undone() {
+        let conn = db::open_in_memory().unwrap();
+        let a = add(&conn, "a", None);
+        let b = record_for(
+            &conn,
+            "b の追加",
+            |t: &Task| Some(t.id),
+            |c| {
+                ts::create_task(
+                    c,
+                    NewTask {
+                        title: "b".into(),
+                        ..Default::default()
+                    },
+                )
+            },
+        )
+        .unwrap();
+        let h = history(&conn).unwrap();
+        assert_eq!(h.len(), 2);
+        assert_eq!(
+            (h[0].label.as_str(), h[0].task_id, h[0].undone),
+            ("b の追加", Some(b.id), false)
+        );
+        assert_eq!((h[1].label.as_str(), h[1].task_id), ("追加", None));
+        assert!(h.iter().all(|x| x.at.is_some()));
+
+        undo(&conn).unwrap();
+        let h = history(&conn).unwrap();
+        assert_eq!(
+            h.iter().map(|x| x.undone).collect::<Vec<_>>(),
+            vec![true, false]
+        );
+
+        // 新しい操作をすると、やり直しの分は消える
+        record(&conn, "a の変更", |c| {
+            ts::update_task(
+                c,
+                a.id,
+                TaskPatch {
+                    title: Some("a2".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+        let labels: Vec<_> = history(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.label)
+            .collect();
+        assert_eq!(labels, vec!["a の変更", "追加"]);
     }
 }

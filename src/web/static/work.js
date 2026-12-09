@@ -86,10 +86,10 @@ async function load_work_day(force = false) {
   const key = `${work.date}@${reloadCount}`;
   if (!force && work.loadedKey === key) return;
   work.loadedKey = key;
-  const mon = monday_of(work.date);
+  const sun = sunday_of(work.date); // 週は日〜土（カレンダーと同じ）
   const [day, week] = await Promise.all([
     api("GET", `/work_days/${work.date}`),
-    api("GET", `/work_days?from=${mon}&to=${add_days(mon, 6)}`),
+    api("GET", `/work_days?from=${sun}&to=${add_days(sun, 6)}`),
   ]);
   if (work.loadedKey !== key || work.dirty || work.saving) return; // 取得中に日付が変わった・変更された
   work.day = day;
@@ -327,12 +327,12 @@ function preview_work() {
 function draw_week() {
   // 「今日」：今日の記録を見ている間は、線表の「今日」と同じく墨色の太字にする
   $("work_today").classList.toggle("current", work.date === today_text());
-  const mon = monday_of(work.date);
+  const sun = sunday_of(work.date); // 週は日〜土（カレンダーと同じ）
   const today = today_text();
   let total = 0;
   const cells = [];
   for (let i = 0; i < 7; i++) {
-    const d = add_days(mon, i);
+    const d = add_days(sun, i);
     const s = work.week.find((x) => x.date === d);
     if (s) total += s.worked_min;
     // 記録漏れ（要確認に出る日）は、ほかの未記録の日と見分けられるようにする

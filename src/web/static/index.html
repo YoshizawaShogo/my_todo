@@ -22,6 +22,7 @@
         <button type="button" class="tab" role="tab" data-tab="work">工数記録</button>
         <button type="button" class="tab" role="tab" data-tab="review">振り返り</button>
         <button type="button" class="tab" role="tab" data-tab="jira">Jira</button>
+        <button type="button" class="tab" role="tab" data-tab="history" title="Ctrl+Z で元に戻せる操作の記録（見るだけ）">操作履歴</button>
       </fieldset>
     </nav>
     <div class="alerts">
@@ -351,6 +352,9 @@
       <div class="view" id="view_help" hidden>
         <section class="list_section help_section" id="help_body"></section>
       </div>
+      <div class="view" id="view_history" hidden>
+        <section class="list_section help_section history_section" id="history_body"></section>
+      </div>
       <div class="view" id="view_licenses" hidden>
         <section class="list_section help_section licenses_section" id="licenses_body"></section>
       </div>
@@ -438,7 +442,7 @@
         <ul class="link_list" id="detail_links"></ul>
         <input id="detail_link_input" type="url" placeholder="URL を貼り付け（名前は自動で付く）" autocomplete="off">
       </div>
-      <div class="field note_field" id="note_field"><span class="note_head"><span class="field_label">メモ</span><button type="button" class="small_button" id="note_expand" title="メモを大きく広げて書く（Esc でも戻る）">広げる</button></span><textarea id="detail_note" rows="6" spellcheck="false"></textarea></div>
+      <div class="field note_field" id="note_field"><span class="note_head"><span class="field_label">メモ</span><button type="button" class="small_button" id="note_expand" title="メモを大きく広げて書く（Esc か、外を押すと戻る）">広げる</button></span><textarea id="detail_note" rows="6" spellcheck="false"></textarea></div>
       <!-- Jira 課題（と線表では開始・終了予定日）は畳んでおく（一覧タブでは開いて出す） -->
       <details class="detail_more" id="detail_more">
         <summary><span id="detail_more_label">日程・Jira 課題</span><span class="detail_more_summary" id="detail_more_summary"></span></summary>
@@ -467,6 +471,7 @@
   <script src="/work.js"></script>
   <script src="/jira.js"></script>
   <script src="/help.js"></script>
+  <script src="/history.js"></script>
   <script src="/licenses.js"></script>
   <script src="/database.js"></script>
   <script src="/alerts.js"></script>

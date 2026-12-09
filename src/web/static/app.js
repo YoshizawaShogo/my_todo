@@ -689,6 +689,11 @@ function monday_of(ymd) {
   return add_days(ymd, -((weekday_of(ymd) + 6) % 7));
 }
 
+/// その週の日曜（壁のカレンダーと同じく日〜土を 1 週とするところで使う）
+function sunday_of(ymd) {
+  return add_days(ymd, -weekday_of(ymd));
+}
+
 /// "2026-11-25" → "11/25(水)"。今年以外は年も付ける
 function short_date(ymd) {
   if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd ?? "";
@@ -878,6 +883,7 @@ function render() {
     else if (state.tab === "work") render_work();
     else if (state.tab === "review") render_review();
     else if (state.tab === "jira") render_jira();
+    else if (state.tab === "history") render_history();
     else if (state.tab === "licenses") render_licenses();
     else render_help();
     mark_cut_rows();
@@ -889,7 +895,7 @@ function render() {
   render_detail();
 }
 
-const TABS = ["gantt", "list", "work", "review", "jira", "help", "licenses"];
+const TABS = ["gantt", "list", "work", "review", "jira", "history", "help", "licenses"];
 
 function switch_tab(tab) {
   if (state.tab === tab) return;
@@ -1594,6 +1600,24 @@ function setup_detail() {
       set_note_expanded(false);
     }
   });
+  // 広げたメモの外を押したら戻す。その押した操作は下のもの（タスクの行・線表のバーなど）には渡さない
+  // （戻すつもりで押した所が選ばれたり、ドラッグが始まったりしないように）
+  let swallowClick = false;
+  document.addEventListener("pointerdown", (ev) => {
+    swallowClick = false; // 前に押したまま離さずに終わった分は持ち越さない
+    const field = $("note_field");
+    if (!field.classList.contains("expanded") || (ev.target instanceof Node && field.contains(ev.target))) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    swallowClick = true;
+    set_note_expanded(false);
+  }, true);
+  document.addEventListener("click", (ev) => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
   // 関連資料：URL を貼り付けたらすぐ足す（Enter でも足せる）。名前はサーバーがリンク先のページから取る
   const linkInput = $("detail_link_input");
   const addLink = async () => {

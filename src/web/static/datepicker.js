@@ -166,7 +166,7 @@ function draw_datepicker() {
     el("span", { class: "dp_title" }, `${y}年${m}月`),
     el("button", { type: "button", class: "dp_nav", title: "次の月", onclick: () => shift(1) }, "▶"));
 
-  // 日曜始まり（壁掛けのカレンダーと同じ見慣れた並び。アプリの「週」の集計は月曜始まりのまま）
+  // 日曜始まり（壁掛けのカレンダーと同じ見慣れた並び。工数記録の週の欄も同じ。線表などほかの「週」は月曜始まりのまま）
   const grid = el("div", { class: "dp_grid" });
   ["日", "月", "火", "水", "木", "金", "土"].forEach((w, i) =>
     grid.append(el("span", { class: "dp_wd" + (i === 0 ? " sun" : i === 6 ? " sat" : "") }, w)));

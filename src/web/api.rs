@@ -85,6 +85,7 @@ pub fn router() -> Router<AppState> {
         .route("/peers", get(get_peers).put(save_peers))
         .route("/bye", post(bye))
         .route("/undo", post(undo))
+        .route("/history", get(get_history))
         .route("/redo", post(redo))
 }
 
@@ -130,7 +131,12 @@ async fn get_task(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult<T
 async fn create_task(State(s): State<AppState>, Json(input): Json<NewTask>) -> ApiResult<Task> {
     let label = format!("「{}」の追加", input.title.trim());
     with_conn(&s, |c| {
-        undo_service::record(c, &label, |c| task_service::create_task(c, input))
+        undo_service::record_for(
+            c,
+            &label,
+            |t: &Task| Some(t.id),
+            |c| task_service::create_task(c, input),
+        )
     })
     .map(Json)
 }
@@ -175,7 +181,12 @@ async fn update_task(
             task_service::get_task(c, id)?.title,
             describe_patch(&patch)
         );
-        undo_service::record(c, &label, |c| task_service::update_task(c, id, patch))
+        undo_service::record_for(
+            c,
+            &label,
+            |_| Some(id),
+            |c| task_service::update_task(c, id, patch),
+        )
     })
     .map(Json)
 }
@@ -187,7 +198,12 @@ async fn move_task(
 ) -> ApiResult<Task> {
     with_conn(&s, |c| {
         let label = format!("「{}」の移動", task_service::get_task(c, id)?.title);
-        undo_service::record(c, &label, |c| task_service::move_task(c, id, target))
+        undo_service::record_for(
+            c,
+            &label,
+            |_| Some(id),
+            |c| task_service::move_task(c, id, target),
+        )
     })
     .map(Json)
 }
@@ -222,6 +238,11 @@ async fn undo(State(s): State<AppState>) -> ApiResult<UndoResult> {
 
 async fn redo(State(s): State<AppState>) -> ApiResult<UndoResult> {
     with_conn(&s, undo_service::redo).map(|label| Json(UndoResult { label }))
+}
+
+/// 「操作履歴」タブ：元に戻せる・やり直せる操作の一覧（見るだけ）
+async fn get_history(State(s): State<AppState>) -> ApiResult<Vec<undo_service::HistoryItem>> {
+    with_conn(&s, undo_service::history).map(Json)
 }
 
 async fn list_events(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult<Vec<TaskEvent>> {
@@ -1148,7 +1169,12 @@ async fn save_review(
 ) -> Result<StatusCode, ApiError> {
     with_conn(&s, |c| {
         let label = format!("「{}」の振り返り", task_service::get_task(c, id)?.title);
-        undo_service::record(c, &label, |c| review_service::save(c, id, input))
+        undo_service::record_for(
+            c,
+            &label,
+            |_| Some(id),
+            |c| review_service::save(c, id, input),
+        )
     })?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1264,7 +1290,12 @@ async fn add_peer_dependency(
         let own = task_service::get_task(c, link.own_id)?;
         let label =
             peer_dependency_label(&own.title, &p.name, &link.peer_title, link.own_side, "追加");
-        undo_service::record(c, &label, |c| peer_link_service::add(c, &link))
+        undo_service::record_for(
+            c,
+            &label,
+            |_| Some(link.own_id),
+            |c| peer_link_service::add(c, &link),
+        )
     })?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1292,9 +1323,12 @@ async fn remove_peer_dependency(
             .map(|l| l.peer_title)
             .unwrap_or_default();
         let label = peer_dependency_label(&own.title, &name, &peer_title, d.own_side, "削除");
-        undo_service::record(c, &label, |c| {
-            peer_link_service::remove(c, d.own_id, &d.peer_path, d.peer_task_id, d.own_side)
-        })
+        undo_service::record_for(
+            c,
+            &label,
+            |_| Some(d.own_id),
+            |c| peer_link_service::remove(c, d.own_id, &d.peer_path, d.peer_task_id, d.own_side),
+        )
     })?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1322,9 +1356,16 @@ async fn add_link(
             .unwrap_or_default(),
     };
     with_conn(&s, |c| {
-        undo_service::record(c, "関連資料の追加", |c| {
-            link_service::add_link(c, id, &url, &title)
-        })?;
+        let label = format!(
+            "「{}」に関連資料を追加",
+            task_service::get_task(c, id)?.title
+        );
+        undo_service::record_for(
+            c,
+            &label,
+            |_| Some(id),
+            |c| link_service::add_link(c, id, &url, &title),
+        )?;
         task_service::get_task(c, id)
     })
     .map(Json)
