@@ -1,6 +1,6 @@
 "use strict";
 // ライセンスタブ。上に my_todo 自体のライセンス（リポジトリの LICENSE-MIT・LICENSE-APACHE をそのまま）、
-// その下に使っているソフトウェアと、その著作権の表示・ライセンスの文を出す。
+// 商標の注記、その下に使っているソフトウェアと、その著作権の表示・ライセンスの文を出す。
 // 使っているソフトウェアの部分は cargo-about で作って exe に埋め込んだ licenses.html（ひな形は about.hbs。作り方は about.toml の先頭）
 
 const SOURCE_URL = "https://github.com/YoshizawaShogo/my_todo";
@@ -33,5 +33,10 @@ function render_licenses() {
         el("a", { href: SOURCE_URL, target: "_blank", rel: "noopener noreferrer" }, SOURCE_URL)),
       own("MIT License", "LICENSE-MIT", licensesParts.mit),
       own("Apache License 2.0", "LICENSE-APACHE", licensesParts.apache)),
+    // 画面に名前を文字で出している製品の商標（ロゴ・製品のアイコンは使わない）
+    el("section", { class: "license_block" },
+      el("h3", {}, "商標"),
+      el("p", {}, "Microsoft、Excel、PowerPoint、Windows、Word は、Microsoft グループの商標です。Jira は、Atlassian の商標です。そのほかの製品名も、それぞれの会社の商標です。"),
+      el("p", {}, "my_todo は、これらの会社が作ったものでも、提携・公認を受けたものでもありません。")),
     rest);
 }
