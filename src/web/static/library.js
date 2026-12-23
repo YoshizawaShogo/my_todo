@@ -47,6 +47,7 @@ const lib = {
   kinds: new Set(load_json("library_kinds", [])), // 空ならすべて
   owners: new Set(load_json("library_owners", [])), // 持ち主のキー（"self" か相手の場所）。空ならすべて
   extras: new Set(load_json("library_extras", [])),
+  fuzzy: load_json("library_fuzzy", true), // 打ち間違いも探すか（そのままでは見つからない語だけ、近い文字列を探す）
   place: "open", // 出している本か書庫か（開き直したら出している本から）
   // 開けない本（他の人の PC の中のファイル）も出すか。ふだんは出さない
   showUnreachable: load_json("library_show_unreachable", false),
@@ -173,13 +174,47 @@ function lib_match(it, tokens) {
   const fields = LIB_FIELDS.map(([f, label, w]) => ({ label, w, text: lib_norm(lib_field_text(it, f)).text }));
   let score = 0;
   const why = new Set();
+  let fuzzy = false;
   for (const tk of tokens) {
-    const best = fields.filter((f) => f.text.includes(tk)).sort((a, b) => b.w - a.w)[0];
+    let best = fields.filter((f) => f.text.includes(tk)).sort((a, b) => b.w - a.w)[0];
+    let w = best?.w ?? 0;
+    // そのままでは見つからない語は、打ち間違いを許して探す（当たっても点は半分）
+    const k = lib_typos(tk);
+    if (!best && lib.fuzzy && k) {
+      best = fields.filter((f) => lib_near(f.text, tk, k)).sort((a, b) => b.w - a.w)[0];
+      w = (best?.w ?? 0) / 2;
+      if (best) fuzzy = true;
+    }
     if (!best) return null;
-    score += best.w;
+    score += w;
     why.add(best.label);
   }
-  return { score, why: [...why] };
+  return { score, why: [...why], fuzzy };
+}
+
+/// 許す打ち間違いの数：2 文字までの語は許さない（何にでも当たってしまう）、3〜5 文字は 1 文字、6 文字からは 2 文字
+function lib_typos(token) {
+  const n = [...token].length;
+  return n >= 6 ? 2 : n >= 3 ? 1 : 0;
+}
+
+/// text の中に、pat から k 文字以内の違い（抜け・余分・入れ違い）で一致する部分があるか（Sellers の方法。text の長さ × pat の長さ）
+function lib_near(text, pat, k) {
+  const p = [...pat];
+  let prev = p.map((_, i) => i + 1);
+  for (const ch of text) {
+    let diag = 0; // 一つ前の列の、一つ上の行（部分一致なので、どこからでも始められる＝0）
+    let left = 0;
+    const cur = new Array(p.length);
+    for (let i = 0; i < p.length; i++) {
+      const v = Math.min(prev[i] + 1, left + 1, diag + (p[i] === ch ? 0 : 1));
+      diag = prev[i];
+      cur[i] = left = v;
+    }
+    if (cur[p.length - 1] <= k) return true;
+    prev = cur;
+  }
+  return false;
 }
 
 /// 文字の中の当たったところに印（<mark>）を付けた要素にする
@@ -293,6 +328,9 @@ function draw_library_bar() {
     open: items.filter((it) => !it.archived && (lib.showUnreachable || it.openable)).length,
     archive: items.filter((it) => it.own && it.archived).length,
   });
+  const fz = $("lib_fuzzy");
+  fz.classList.toggle("active", lib.fuzzy);
+  fz.title = lib.fuzzy ? "打ち間違いも探す（そのままでは見つからない語は、1〜2 文字違いまで当てる）。押すと、そのままの一致だけにする" : "そのままの一致だけで探している。押すと、打ち間違いも探す";
   sw("lib_arrange", LIB_ARRANGE, lib.arrange, (k) => { lib.arrange = k; save_json("library_arrange", k); });
   sw("lib_order", LIB_ORDER, lib.order, (k) => { lib.order = k; save_json("library_order", k); });
   const here = lib_in_place(items);
@@ -322,6 +360,8 @@ function draw_library_bar() {
 
 /// 表示している順の本（キーボードで選ぶ・Enter で開くのに使う）
 let libOrder = [];
+// 本 → libOrder の何番目か（本棚を描くとき、1 冊ごとに libOrder を頭から探さないように）
+let libIndex = new Map();
 
 function draw_library() {
   const body = $("lib_body");
@@ -336,8 +376,9 @@ function draw_library() {
   const items = lib_items();
   const groups = lib_groups(items, tokens);
   libOrder = groups.flatMap((g) => tokens.length ? g.items.filter((it) => it.match) : g.items);
+  libIndex = new Map(libOrder.map((it, i) => [it, i]));
   lib.sel = Math.min(lib.sel, Math.max(0, libOrder.length - 1));
-  const key = JSON.stringify([lib.raw, people.raw, tokens, lib.arrange, lib.order, lib.showUnreachable, [...lib.kinds], [...lib.owners], [...lib.extras], lib.place, lib.sel]);
+  const key = JSON.stringify([lib.raw, people.raw, tokens, lib.fuzzy, lib.arrange, lib.order, lib.showUnreachable, [...lib.kinds], [...lib.owners], [...lib.extras], lib.place, lib.sel]);
   if (key === lib.drawn) return;
   lib.drawn = key;
   if (lib.place === "archive" && !lib_in_place(items).length) {
@@ -414,7 +455,7 @@ function draw_shelves(groups, tokens) {
     el("h3", { class: "section_title" }, g.title, el("span", { class: "count" }, `（${g.items.length}）`)),
     el("div", { class: "lib_shelf" + (tokens.length ? " searching" : "") },
       ...g.items.map((it) => {
-        const i = libOrder.indexOf(it);
+        const i = libIndex.get(it) ?? -1;
         const spine = el("div", {
           class: "lib_spine" + (it.openable ? "" : " unreachable") + (tokens.length && it.match ? " hit" : "") + (i >= 0 && i === lib.sel && tokens.length ? " selected" : ""),
           style: `${tag_style(it.title)}; ${lib_spine_style(it)}`,
@@ -580,6 +621,12 @@ function focus_library_search() {
 function setup_library() {
   const q = $("lib_q");
   q.addEventListener("input", () => { lib.sel = 0; draw_library(); });
+  $("lib_fuzzy").addEventListener("click", (ev) => {
+    ev.preventDefault(); // label の中なので、入力欄にフォーカスが移るのを止める
+    lib.fuzzy = !lib.fuzzy;
+    save_json("library_fuzzy", lib.fuzzy);
+    render_library();
+  });
   q.addEventListener("keydown", (ev) => {
     if (ev.isComposing) return;
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
