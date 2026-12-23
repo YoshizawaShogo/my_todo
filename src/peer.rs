@@ -181,6 +181,8 @@ pub struct PeerBoard {
     pub tasks: Vec<Task>,
     pub info: Vec<TaskInfo>,
     pub dependencies: Vec<Dependency>,
+    /// 相手の図書館（相手が図書館のない版なら空。関連資料は tasks の links にもある）
+    pub books: Vec<crate::service::library_service::Book>,
 }
 
 pub fn board(conn: &Connection, today: &str) -> Result<PeerBoard, PeerError> {
@@ -190,6 +192,7 @@ pub fn board(conn: &Connection, today: &str) -> Result<PeerBoard, PeerError> {
         tasks: b.tasks,
         info: b.info,
         dependencies: b.dependencies,
+        books: crate::service::library_service::list(conn).unwrap_or_default(),
     })
 }
 

@@ -22,6 +22,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/015_category_qa.sql"),
     include_str!("../migrations/016_peer_dependency.sql"),
     include_str!("../migrations/017_undo_history.sql"),
+    include_str!("../migrations/018_library.sql"),
+    include_str!("../migrations/019_library_archive.sql"),
 ];
 
 pub fn open(path: &Path) -> AppResult<Connection> {

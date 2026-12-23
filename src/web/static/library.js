@@ -1,0 +1,633 @@
+"use strict";
+// 図書館タブ：参考資料（URL・ファイルの場所）の置き場。中身は持たず、場所・名前・メモだけ。開くのはブラウザや Windows に任せる。
+// 自分の本（データベースの book）と、読み込んだ他の人の本（相手の図書館と関連資料）をまとめて並べる。他の人の本は読むだけ。
+// 入れ子もタグも持たず、名前・ファイル名・フォルダ・URL・持ち主・メモ・つながっているタスクの名前で探す。
+// 見た目は本棚だけ（背表紙が並び、押すと表紙が出る）。まとめ方は人ごと（既定）・種類ごと・すべて、
+// 並び順はあいう順（既定）・新しい順。
+// タスクとは別物：タスクに関連資料を足すとここにも入るだけで、ここで何をしてもタスクには影響しない。
+// 外した本は書庫（ふだんは出さない置き場）へ移り、書庫から消したときだけ本当に消える。
+
+const LIB_KINDS = [
+  ["web", "Web", "🌐"],
+  ["excel", "Excel", "📊"],
+  ["word", "Word", "📝"],
+  ["powerpoint", "PowerPoint", "📽️"],
+  ["pdf", "PDF", "📕"],
+  ["folder", "フォルダ", "📁"],
+  ["file", "ファイル", "📄"],
+];
+const LIB_KIND = Object.fromEntries(LIB_KINDS.map(([k, label, icon]) => [k, { label, icon }]));
+const LIB_ARRANGE = { person: "人ごと", kind: "種類ごと", all: "すべて" };
+const LIB_ORDER = { name: "あいう順", recent: "新しい順" };
+// 本棚の 1 段の高さ（棚の上の縁か下の板を上下に引っ張って変える。背表紙はこの中で名前の長さに合わせて伸びる）
+const LIB_SHELF_MIN = 120;
+const LIB_SHELF_MAX = 720;
+const LIB_PLACE = { open: "出している本", archive: "書庫" };
+// そのほかの絞り込み（選んだものをすべて満たす本だけ）
+const LIB_EXTRAS = [
+  ["with_task", "タスクあり", (it) => it.tasks.length > 0],
+  ["no_task", "タスクなし", (it) => it.tasks.length === 0],
+  ["with_memo", "メモあり", (it) => !!it.memo],
+];
+// 検索で当たった場所の重み（大きいほど上に出す）。つながっているタスクの名前は低め
+const LIB_FIELDS = [
+  ["title", "名前", 100],
+  ["file", "ファイル名", 60],
+  ["place", "フォルダ・URL", 40],
+  ["owner", "持ち主", 25],
+  ["memo", "メモ", 15],
+  ["tasks", "タスク名", 10],
+];
+
+const lib = {
+  books: null, // 自分の本（/api/library）
+  raw: "",
+  arrange: LIB_ARRANGE[load_json("library_arrange", "person")] ? load_json("library_arrange", "person") : "person",
+  order: LIB_ORDER[load_json("library_order", "name")] ? load_json("library_order", "name") : "name",
+  kinds: new Set(load_json("library_kinds", [])), // 空ならすべて
+  owners: new Set(load_json("library_owners", [])), // 持ち主のキー（"self" か相手の場所）。空ならすべて
+  extras: new Set(load_json("library_extras", [])),
+  place: "open", // 出している本か書庫か（開き直したら出している本から）
+  // 開けない本（他の人の PC の中のファイル）も出すか。ふだんは出さない
+  showUnreachable: load_json("library_show_unreachable", false),
+  shelfPx: Math.min(LIB_SHELF_MAX, Math.max(LIB_SHELF_MIN, Number(load_json("library_shelf_px", 280)) || 280)),
+  sel: 0, // キーボードで選んでいる行（表示している順の番号）
+  drawn: "",
+  pending: false, // 入力中で描き直しを待っている
+};
+
+// ---------- 本の一覧（自分と他の人をまとめる） ----------
+
+function lib_kind(location) {
+  if (!is_local_path(location)) return "web";
+  const name = location.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+  const m = /\.([A-Za-z0-9]+)$/.exec(name);
+  if (!m || location.endsWith("\\")) return "folder";
+  const ext = m[1].toLowerCase();
+  if (["xlsx", "xls", "xlsm", "xlsb", "csv"].includes(ext)) return "excel";
+  if (["docx", "doc", "docm", "rtf"].includes(ext)) return "word";
+  if (["pptx", "ppt", "pptm"].includes(ext)) return "powerpoint";
+  if (ext === "pdf") return "pdf";
+  return "file";
+}
+
+/// 場所をファイル名（URL なら最後の部分）と、それより前（フォルダ・ホスト）に分ける
+function lib_split(location) {
+  if (is_local_path(location)) {
+    const parts = location.replace(/[\\/]+$/, "").split(/[\\/]/);
+    const file = parts.pop();
+    return { file, place: parts.join("\\") };
+  }
+  let text = location;
+  try { text = decodeURI(location); } catch { /* そのまま */ }
+  const u = text.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const i = u.lastIndexOf("/");
+  return i < 0 ? { file: "", place: u } : { file: u.slice(i + 1), place: u.slice(0, i) };
+}
+
+function lib_items() {
+  const items = [];
+  for (const b of lib.books || []) {
+    items.push({
+      key: `self#${b.id}`, id: b.id, own: true, ownerKey: "self", owner: "自分",
+      location: b.location, title: b.title, memo: b.memo, created_at: b.created_at, archived: !!b.archived_at,
+      tasks: b.tasks.map((t) => ({ id: t.id, title: t.title })),
+    });
+  }
+  for (const p of people.list) {
+    if (!p.ok) continue;
+    const byLoc = new Map();
+    // 相手が書庫に入れた本は出さない（関連資料から作り直さないよう、場所だけ覚える）
+    const archived = new Set((p.board.books || []).filter((b) => b.archived_at).map((b) => b.location));
+    for (const b of p.board.books || []) {
+      if (b.archived_at) continue;
+      byLoc.set(b.location, {
+        key: `${p.path}#${b.location}`, own: false, ownerKey: p.path, owner: p.name, peerPath: p.path,
+        location: b.location, title: b.title, memo: b.memo, created_at: b.created_at,
+        tasks: b.tasks.map((t) => ({ id: t.id, title: t.title, peer: p.path })),
+      });
+    }
+    // 図書館のない版の相手でも、関連資料から本にする
+    for (const t of p.board.tasks) {
+      for (const l of t.links || []) {
+        if (archived.has(l.url)) continue;
+        let it = byLoc.get(l.url);
+        if (!it) {
+          it = { key: `${p.path}#${l.url}`, own: false, ownerKey: p.path, owner: p.name, peerPath: p.path, location: l.url, title: l.title, memo: "", created_at: "", tasks: [] };
+          byLoc.set(l.url, it);
+        }
+        if (!it.tasks.some((x) => x.id === t.id)) it.tasks.push({ id: t.id, title: t.title, peer: p.path });
+      }
+    }
+    items.push(...byLoc.values());
+  }
+  for (const it of items) {
+    it.kind = lib_kind(it.location);
+    it.openable = it.own || !unreachable_for_others(it.location);
+    Object.assign(it, lib_split(it.location));
+    it.shownLocation = it.location;
+    if (!is_local_path(it.location)) {
+      try { it.shownLocation = decodeURI(it.location); } catch { /* そのまま */ }
+    }
+  }
+  return items;
+}
+
+// ---------- 検索 ----------
+
+/// 比べるための形：全角・半角、大文字・小文字、ひらがな・カタカナの違いをなくす。1 文字ずつ変えて、元の位置を覚える
+function lib_norm(text) {
+  let out = "";
+  const pos = [];
+  for (let i = 0; i < text.length;) {
+    const cp = text.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    const n = ch.normalize("NFKC").toLowerCase().replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+    for (let k = 0; k < n.length; k++) pos.push(i);
+    out += n;
+    i += ch.length;
+  }
+  pos.push(text.length);
+  return { text: out, pos };
+}
+
+function lib_tokens(q) {
+  return lib_norm(q).text.split(/\s+/).filter(Boolean);
+}
+
+function lib_field_text(it, f) {
+  switch (f) {
+    case "title": return it.title;
+    case "file": return it.file;
+    case "place": return it.place;
+    case "owner": return it.owner;
+    case "memo": return it.memo || "";
+    case "tasks": return it.tasks.map((t) => t.title).join(" ");
+    default: return "";
+  }
+}
+
+/// すべての言葉を含めば、点数（当たった場所の重みの合計）と、当たった場所の名前を返す。含まなければ null
+function lib_match(it, tokens) {
+  if (!tokens.length) return { score: 0, why: [] };
+  const fields = LIB_FIELDS.map(([f, label, w]) => ({ label, w, text: lib_norm(lib_field_text(it, f)).text }));
+  let score = 0;
+  const why = new Set();
+  for (const tk of tokens) {
+    const best = fields.filter((f) => f.text.includes(tk)).sort((a, b) => b.w - a.w)[0];
+    if (!best) return null;
+    score += best.w;
+    why.add(best.label);
+  }
+  return { score, why: [...why] };
+}
+
+/// 文字の中の当たったところに印（<mark>）を付けた要素にする
+/// start から end までだけを返す（真ん中を省く表示で、名前を前と後ろに分けて印を付けるため）
+function lib_highlight(text, tokens, start = 0, end = (text || "").length) {
+  if (!text) return document.createTextNode("");
+  if (!tokens.length) return document.createTextNode(text.slice(start, end));
+  const { text: n, pos } = lib_norm(text);
+  const marks = [];
+  for (const tk of tokens) {
+    for (let i = n.indexOf(tk); i >= 0; i = n.indexOf(tk, i + 1)) marks.push([Math.max(pos[i], start), Math.min(pos[i + tk.length], end)]);
+  }
+  const frag = document.createDocumentFragment();
+  let at = start;
+  for (const [s, e] of marks.filter(([s, e]) => s < e).sort((a, b) => a[0] - b[0])) {
+    if (e <= at) continue;
+    const from = Math.max(s, at);
+    if (from > at) frag.append(text.slice(at, from));
+    frag.append(el("mark", {}, text.slice(from, e)));
+    at = e;
+  }
+  frag.append(text.slice(at, end));
+  return frag;
+}
+
+// ---------- 長い名前 ----------
+
+/// 見せる名前：ファイルの名前の末尾の拡張子（.xlsx など）は種類のアイコンで分かるので外す。
+/// 名前そのものは変えない（検索・名前の欄・表紙の欄は元のまま）
+function lib_shown_title(it) {
+  if (it.kind === "web" || it.kind === "folder") return it.title;
+  const m = /\.[A-Za-z0-9]{1,8}$/.exec(it.file);
+  if (!m || !it.title.toLowerCase().endsWith(m[0].toLowerCase())) return it.title;
+  return it.title.slice(0, -m[0].length) || it.title;
+}
+
+// 収まらないときは真ん中を省く：後ろのこの文字数を残し、前のほうを「…」で切る
+// （版・日付・「最終」など、見分けたいところは後ろに来やすい）
+const LIB_TAIL = 10;
+
+function lib_mid(text, tokens, tail = LIB_TAIL) {
+  if (text.length <= tail + 4) return el("span", { class: "lib_mid" }, el("span", { class: "lib_mid_head" }, lib_highlight(text, tokens)));
+  let cut = text.length - tail;
+  // 絵文字などの 2 つで 1 文字のものを割らない
+  if (/[\udc00-\udfff]/.test(text[cut])) cut -= 1;
+  return el("span", { class: "lib_mid" },
+    el("span", { class: "lib_mid_head" }, lib_highlight(text, tokens, 0, cut)),
+    el("span", { class: "lib_mid_tail" }, lib_highlight(text, tokens, cut)));
+}
+
+// ---------- 並べる ----------
+
+/// 絞り込み・検索を通った本を、まとめ方ごとのまとまり（中は並び順）にする。[{ key, title, items }]
+/// 今の置き場（出している本・書庫）にある本。書庫は自分の本だけ（他の人の書庫は出さない）
+function lib_in_place(items) {
+  return items.filter((it) => lib.place === "archive" ? it.own && it.archived : !it.archived);
+}
+
+/// 絞り込み（種類・持ち主・そのほか）を通るか。except に挙げた絞り込みは見ない（チップの件数を数えるため）
+function lib_passes(it, except = "") {
+  return (except === "unreachable" || lib.showUnreachable || it.openable)
+    && (except === "kind" || !lib.kinds.size || lib.kinds.has(it.kind))
+    && (except === "owner" || !lib.owners.size || lib.owners.has(it.ownerKey))
+    && (except === "extra" || LIB_EXTRAS.every(([k, , ok]) => !lib.extras.has(k) || ok(it)));
+}
+
+function lib_groups(items, tokens) {
+  const shown = lib_in_place(items).filter((it) => lib_passes(it));
+  for (const it of shown) it.match = lib_match(it, tokens);
+  const byTitle = (a, b) => a.title.localeCompare(b.title, "ja");
+  // 新しい順は登録した日時で（他の人の関連資料から作った本は日時がないので後ろ）
+  const byOrder = lib.order === "recent"
+    ? (a, b) => (b.created_at || "").localeCompare(a.created_at || "") || byTitle(a, b)
+    : byTitle;
+  // 検索中も棚のまま（当たった本が手前に出て、ほかは薄くなる）
+  if (lib.arrange === "all") return [{ key: "all", title: "すべて", items: [...shown].sort(byOrder) }];
+  const groups = new Map();
+  const order = lib.arrange === "kind"
+    ? LIB_KINDS.map(([k, label]) => [k, label])
+    : [["self", "自分"], ...people.list.filter((p) => p.ok).map((p) => [p.path, p.name])];
+  for (const [k, label] of order) groups.set(k, { key: k, title: label, items: [] });
+  for (const it of shown) groups.get(lib.arrange === "kind" ? it.kind : it.ownerKey)?.items.push(it);
+  return [...groups.values()].filter((g) => g.items.length).map((g) => ({ ...g, items: g.items.sort(byOrder) }));
+}
+
+// ---------- 描く ----------
+
+function render_library() {
+  draw_library_bar();
+  if (lib.books !== null) draw_library();
+  api("GET", "/library").then((books) => {
+    const raw = JSON.stringify(books);
+    if (raw === lib.raw) return;
+    lib.raw = raw;
+    lib.books = books;
+    if (state.tab === "library") {
+      draw_library_bar();
+      draw_library();
+    }
+  }).catch(() => {
+    if (lib.books === null) $("lib_body").replaceChildren(el("p", { class: "empty_hint warn" }, "図書館を読み込めませんでした"));
+  });
+}
+
+function draw_library_bar() {
+  const sw = (id, labels, cur, set, counts = {}) => $(id).replaceChildren(...Object.entries(labels).map(([k, label]) =>
+    el("button", { type: "button", class: "small_button" + (k === cur ? " active" : ""), onclick: () => { set(k); render_library(); } },
+      label + (counts[k] !== undefined ? `（${counts[k]}）` : ""))));
+  const items = lib.books === null ? [] : lib_items();
+  sw("lib_place", LIB_PLACE, lib.place, (k) => { lib.place = k; lib.sel = 0; }, {
+    open: items.filter((it) => !it.archived && (lib.showUnreachable || it.openable)).length,
+    archive: items.filter((it) => it.own && it.archived).length,
+  });
+  sw("lib_arrange", LIB_ARRANGE, lib.arrange, (k) => { lib.arrange = k; save_json("library_arrange", k); });
+  sw("lib_order", LIB_ORDER, lib.order, (k) => { lib.order = k; save_json("library_order", k); });
+  const here = lib_in_place(items);
+  const toggle = (set, key, store) => { if (set.has(key)) set.delete(key); else set.add(key); save_json(store, [...set]); render_library(); };
+  // チップ：どの種類があり得るかが分かるよう、0 冊のものも並べる（押せない）。数は、ほかの絞り込みを通った本のうち
+  const chip = (set, key, store, label, n) => el("button", {
+    type: "button", class: "chip" + (set.has(key) ? " active" : ""), disabled: n === 0 && !set.has(key),
+    title: n === 0 ? "今の条件では 0 冊" : "", onclick: () => toggle(set, key, store),
+  }, label, el("span", { class: "lib_chip_n" }, String(n)));
+  $("lib_kinds").replaceChildren(...LIB_KINDS.map(([k, label, icon]) =>
+    chip(lib.kinds, k, "library_kinds", `${icon} ${label}`, here.filter((it) => it.kind === k && lib_passes(it, "kind")).length)));
+  const owners = [["self", "自分"], ...people.list.filter((p) => p.ok).map((p) => [p.path, p.name])];
+  $("lib_owners").replaceChildren(...owners.map(([k, label]) =>
+    chip(lib.owners, k, "library_owners", label, here.filter((it) => it.ownerKey === k && lib_passes(it, "owner")).length)));
+  $("lib_extras").replaceChildren(...LIB_EXTRAS.map(([k, label, ok]) =>
+    chip(lib.extras, k, "library_extras", label, here.filter((it) => ok(it) && lib_passes(it, "extra")).length)),
+    // 開けない本は、ふだんは出さない（押すと出す）。数は、今隠している（出せる）冊数
+    el("button", {
+      type: "button", class: "chip" + (lib.showUnreachable ? " active" : ""),
+      title: "他の人の PC の中のファイルなど、ここからは開けない本も出す",
+      onclick: () => { lib.showUnreachable = !lib.showUnreachable; save_json("library_show_unreachable", lib.showUnreachable); render_library(); },
+    }, "開けないものも表示", el("span", { class: "lib_chip_n" }, String(here.filter((it) => !it.openable && lib_passes(it, "unreachable")).length))));
+
+  const any = lib.kinds.size || lib.owners.size || lib.extras.size;
+  $("lib_clear").hidden = !any;
+}
+
+/// 表示している順の本（キーボードで選ぶ・Enter で開くのに使う）
+let libOrder = [];
+
+function draw_library() {
+  const body = $("lib_body");
+  // メモや名前を書いている間は描き直さない（書き終わったら描く）
+  if (body.contains(document.activeElement) && document.activeElement.matches("input, textarea")) {
+    lib.pending = true;
+    return;
+  }
+  lib.pending = false;
+  body.style.setProperty("--shelf", `${lib.shelfPx}px`);
+  const tokens = lib_tokens($("lib_q").value);
+  const items = lib_items();
+  const groups = lib_groups(items, tokens);
+  libOrder = groups.flatMap((g) => tokens.length ? g.items.filter((it) => it.match) : g.items);
+  lib.sel = Math.min(lib.sel, Math.max(0, libOrder.length - 1));
+  const key = JSON.stringify([lib.raw, people.raw, tokens, lib.arrange, lib.order, lib.showUnreachable, [...lib.kinds], [...lib.owners], [...lib.extras], lib.place, lib.sel]);
+  if (key === lib.drawn) return;
+  lib.drawn = key;
+  if (lib.place === "archive" && !lib_in_place(items).length) {
+    body.replaceChildren(el("p", { class: "empty_hint" }, "書庫は空です。出している本の「書庫へ」で移せます（ふだんは出さずにしまっておける。消すのは書庫からだけ）。"));
+    return;
+  }
+  if (!items.length) {
+    body.replaceChildren(el("p", { class: "empty_hint" }, "まだ本がありません。右上の「登録」の欄に URL かファイルの場所を貼ると登録できます。タスクに関連資料を足しても、ここに登録されます。"));
+    return;
+  }
+  if (!groups.length || (tokens.length && !libOrder.length)) {
+    body.replaceChildren(el("p", { class: "empty_hint" }, tokens.length ? "見つかりません" : "絞り込みに合う本がありません"));
+    return;
+  }
+  body.replaceChildren(...draw_shelves(groups, tokens));
+  body.querySelector(".lib_spine.selected")?.scrollIntoView({ block: "nearest" });
+}
+
+function lib_icon(it) {
+  return it.openable ? LIB_KIND[it.kind].icon : "🔒";
+}
+
+/// 本を開く（URL はふだんのブラウザ、ファイルの場所は Windows）
+function open_book(it) {
+  if (!it.openable) {
+    toast(`${it.owner}の PC のファイルなので、ここからは開けません`, "error");
+    return;
+  }
+  open_external(it.location);
+}
+
+/// つながっているタスクを開く（一覧タブで選ぶ）
+function open_book_task(t) {
+  switch_tab("list");
+  if (t.peer) {
+    const task = peer_ctx(t.peer)?.byId.get(t.id);
+    if (task) select_peer(task);
+  } else {
+    select(t.id);
+  }
+}
+
+function lib_task_links(it) {
+  return it.tasks.map((t, i) => [i ? "、" : "", el("a", { href: "#", class: "lib_task", onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); open_book_task(t); } }, t.title)]).flat();
+}
+
+/// 置き場を動かすボタン：出している本は「書庫へ」、書庫の本は「本棚へ戻す」と「消す」。他の人の本にはない
+function lib_actions(it, before = () => {}) {
+  if (!it.own) return [];
+  const button = (label, cls, title, fn) => el("button", {
+    type: "button", class: "small_button" + cls, title, onclick: (ev) => { ev.stopPropagation(); before(); fn(); },
+  }, label);
+  if (!it.archived) return [button("書庫へ", "", "書庫へしまう（ふだんは出さない。書庫からいつでも戻せる）", () => archive_book(it, true))];
+  return [
+    button("本棚へ戻す", "", "出している本に戻す", () => archive_book(it, false)),
+    button("消す", " danger", "図書館から消す（Ctrl+Z で戻せる。タスクの関連資料には影響しない）", () => delete_book(it)),
+  ];
+}
+
+// 本棚の表示：まとまりごとの棚に背表紙を並べる。検索中は、当たった本が手前に出て、ほかは薄くなる
+/// 背表紙の高さ：名前が収まる高さ（棚の高さまで）。短い名前は少しずつ高さを変えて、本棚らしく見せる
+/// 背表紙の高さ：名前が収まる高さ（棚の高さまで）。短い名前は少しずつ高さを変えて、本棚らしく見せる。
+/// 棚の高さ（--shelf）は引っ張っている間も変わるので、高さは CSS の min・max で決める（描き直さずに追いつく）
+function lib_spine_style(it) {
+  const text = lib_shown_title(it);
+  // 縦書きの 1 文字の高さ（12px の字。英数字は全角の 6 割ほど）
+  const len = [...text].reduce((n, ch) => n + (/[\x20-\x7e]/.test(ch) ? 0.62 : 1), 0);
+  const need = Math.ceil(len * 12.5) + 10 + 26 + 6; // 上の余白・下のアイコン・ゆとり
+  return `--need:${need}px; --jit:${Math.abs(hash_text(it.key)) % 36}px`;
+}
+
+function draw_shelves(groups, tokens) {
+  return groups.map((g) => el("div", { class: "lib_group" },
+    el("h3", { class: "section_title" }, g.title, el("span", { class: "count" }, `（${g.items.length}）`)),
+    el("div", { class: "lib_shelf" + (tokens.length ? " searching" : "") },
+      ...g.items.map((it) => {
+        const i = libOrder.indexOf(it);
+        const spine = el("div", {
+          class: "lib_spine" + (it.openable ? "" : " unreachable") + (tokens.length && it.match ? " hit" : "") + (i >= 0 && i === lib.sel && tokens.length ? " selected" : ""),
+          style: `${tag_style(it.title)}; ${lib_spine_style(it)}`,
+          title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}`,
+          onclick: (ev) => show_book_cover(it, ev.currentTarget),
+        }, el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), [], 6)), el("span", { class: "lib_spine_icon" }, lib_icon(it)));
+        return el("div", { class: "lib_slot" }, spine);
+      }),
+      el("div", { class: "lib_shelf_grip top", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, -1) }),
+      el("div", { class: "lib_shelf_grip bottom", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, 1) }))));
+}
+
+/// 棚の上の縁（dir = -1：上へ引くと高くなる）か下の板（dir = 1：下へ引くと高くなる）を引っ張って、棚の高さを変える。
+/// 棚が何段にも折り返しているときは、引いた分を段の数で割って、つかんだところが指についてくるようにする
+function drag_shelf(ev, dir) {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  const grip = ev.currentTarget;
+  const shelf = grip.parentElement;
+  const rows = Math.max(1, new Set([...shelf.querySelectorAll(".lib_slot")].map((s) => s.offsetTop)).size);
+  const startY = ev.clientY;
+  const start = lib.shelfPx;
+  grip.setPointerCapture(ev.pointerId);
+  document.body.classList.add("lib_resizing");
+  const move = (e) => {
+    const h = Math.round(start + dir * (e.clientY - startY) / rows);
+    lib.shelfPx = Math.min(LIB_SHELF_MAX, Math.max(LIB_SHELF_MIN, h));
+    $("lib_body").style.setProperty("--shelf", `${lib.shelfPx}px`);
+  };
+  const end = () => {
+    grip.removeEventListener("pointermove", move);
+    grip.removeEventListener("pointerup", end);
+    grip.removeEventListener("pointercancel", end);
+    document.body.classList.remove("lib_resizing");
+    save_json("library_shelf_px", lib.shelfPx);
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+}
+
+function hash_text(s) {
+  let h = 0;
+  for (const ch of s) h = (Math.imul(h, 31) + ch.codePointAt(0)) | 0;
+  return h;
+}
+
+// 本棚で本を押したとき：棚から抜き出して表紙を見せる。表紙を押すと開く。メモは自分の本だけ書ける
+/// 開いている表紙を閉じる（開いていなければ何もしない）
+let closeCover = () => {};
+
+function show_book_cover(it, spine) {
+  closeCover();
+  // Esc はどこにフォーカスがあっても効くように、画面全体で受ける（閉じたら外す）
+  const onKey = (ev) => {
+    if (ev.key !== "Escape" || ev.isComposing) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    close();
+  };
+  const close = () => {
+    back.remove();
+    document.removeEventListener("keydown", onKey, true);
+    closeCover = () => {};
+  };
+  closeCover = close;
+  const memo = it.own
+    ? el("textarea", { class: "lib_cover_memo", rows: 4, placeholder: "メモ（この本について）", onchange: (ev) => save_book(it, { memo: ev.target.value }) }, it.memo)
+    : it.memo ? el("pre", { class: "lib_cover_memo_text" }, it.memo) : "";
+  const cover = el("div", { class: "lib_cover", style: tag_style(it.title) },
+    el("button", {
+      type: "button", class: "lib_cover_face" + (it.openable ? "" : " unreachable"),
+      title: it.openable ? "押すと開く" : `${it.owner}の PC のファイルなので開けません`,
+      onclick: () => { open_book(it); if (it.openable) close(); },
+    },
+      el("span", { class: "lib_cover_icon" }, lib_icon(it)),
+      el("span", { class: "lib_cover_title" }, lib_shown_title(it)),
+      el("span", { class: "lib_cover_open" }, it.openable ? "押すと開く" : "開けません")),
+    el("div", { class: "lib_cover_info" },
+      it.own
+        ? el("input", {
+          type: "text", class: "lib_cover_name", value: it.title, title: "名前（空にするとファイル名・アドレスに戻る）",
+          onchange: async (ev) => {
+            const book = await save_book(it, { title: ev.target.value });
+            ev.target.value = book.title;
+            cover.querySelector(".lib_cover_title").textContent = lib_shown_title({ ...it, title: book.title });
+          },
+          onkeydown: (ev) => { if (ev.key === "Enter" && !ev.isComposing) ev.target.blur(); },
+        })
+        : el("div", { class: "lib_cover_name_text" }, it.title),
+      el("div", { class: "lib_cover_place" }, it.shownLocation),
+      el("div", {}, `${LIB_KIND[it.kind].label} ・ ${it.own ? "自分の本" : `${it.owner}の本`}`),
+      it.own ? "" : el("div", { class: "lib_cover_note" },
+        el("strong", {}, "編集できません（読み取り専用）"),
+        el("div", {}, `${it.owner}のデータベースを読み込んで見せている本です。相手のデータを書き換えないよう、名前・メモの変更や書庫へ移すことはできません。`),
+        it.openable ? "" : el("div", {}, `場所が${it.owner}の PC の中（${it.location.slice(0, 3)}…）なので、ここからは開けません。`)),
+      it.tasks.length ? el("div", {}, "タスク：", ...lib_task_links(it)) : "",
+      memo,
+      el("div", { class: "lib_cover_buttons" },
+        ...lib_actions(it, close),
+        el("button", { type: "button", class: "small_button", onclick: close }, "閉じる"))));
+  const back = el("div", { class: "lib_cover_back", onclick: (ev) => { if (ev.target === back) close(); } }, cover);
+  document.addEventListener("keydown", onKey, true);
+  document.body.append(back);
+  // 背表紙の位置から、表紙をこちらに向けて真ん中へ
+  const r = spine.getBoundingClientRect();
+  const c = cover.getBoundingClientRect();
+  cover.animate([
+    { transform: `translate(${r.left - c.left}px, ${r.top - c.top}px) scale(${r.width / c.width}, ${r.height / c.height}) rotateY(75deg)`, opacity: 0.6 },
+    { transform: "none", opacity: 1 },
+  ], { duration: 420, easing: "cubic-bezier(.2,.8,.2,1)" });
+  cover.querySelector(".lib_cover_face").focus();
+}
+
+// ---------- 登録・変える・外す ----------
+
+async function add_book(text) {
+  const location = text.trim().replace(/^"(.*)"$/, "$1");
+  if (!location) return;
+  const r = await api("POST", "/books", { location });
+  if (!r.added && r.book.archived_at) {
+    // 書庫にある本を足そうとしたら、出している本に戻す
+    await api("PATCH", `/books/${r.book.id}`, { archived: false });
+    toast(`「${r.book.title}」は書庫にあったので、本棚へ戻しました`);
+  } else {
+    toast(r.added ? `「${r.book.title}」を登録しました` : `「${r.book.title}」はもう登録してあります`);
+  }
+  if (lib.place === "archive") lib.place = "open";
+  await refresh_library();
+}
+
+async function save_book(it, patch) {
+  const book = await api("PATCH", `/books/${it.id}`, patch);
+  await refresh_library();
+  return book;
+}
+
+async function archive_book(it, archived) {
+  await save_book(it, { archived });
+  toast(archived ? `「${it.title}」を書庫へしまいました（上の「書庫」で見られます）` : `「${it.title}」を本棚へ戻しました`);
+}
+
+async function delete_book(it) {
+  await api("DELETE", `/books/${it.id}`);
+  toast(`「${it.title}」を消しました（Ctrl+Z で戻せます）`);
+  await refresh_library();
+}
+
+async function refresh_library() {
+  lib.books = await api("GET", "/library");
+  lib.raw = JSON.stringify(lib.books);
+  lib.drawn = "";
+  draw_library_bar();
+  draw_library();
+}
+
+/// 図書館の検索欄に移る（図書館タブで / を押したとき）
+function focus_library_search() {
+  $("lib_q").focus();
+  $("lib_q").select();
+}
+
+function setup_library() {
+  const q = $("lib_q");
+  q.addEventListener("input", () => { lib.sel = 0; draw_library(); });
+  q.addEventListener("keydown", (ev) => {
+    if (ev.isComposing) return;
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      lib.sel = Math.max(0, Math.min(libOrder.length - 1, lib.sel + (ev.key === "ArrowDown" ? 1 : -1)));
+      draw_library();
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      const it = libOrder[lib.sel];
+      if (!it) return;
+      const spine = document.querySelector(".lib_spine.selected");
+      if (spine) show_book_cover(it, spine);
+    } else if (ev.key === "Escape" && q.value) {
+      ev.preventDefault();
+      q.value = "";
+      draw_library();
+    }
+  });
+  const add = $("lib_add");
+  const submit = async () => {
+    const v = add.value;
+    if (!v.trim()) {
+      add.focus();
+      return;
+    }
+    add.disabled = true;
+    try {
+      await add_book(v);
+      add.value = "";
+    } catch {
+      // エラーは api() が知らせる
+    } finally {
+      add.disabled = false;
+      add.focus();
+    }
+  };
+  add.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" || ev.isComposing) return;
+    ev.preventDefault();
+    submit();
+  });
+  $("lib_add_button").addEventListener("click", submit);
+  $("lib_clear").addEventListener("click", () => {
+    for (const [set, store] of [[lib.kinds, "library_kinds"], [lib.owners, "library_owners"], [lib.extras, "library_extras"]]) {
+      set.clear();
+      save_json(store, []);
+    }
+    render_library();
+  });
+  $("lib_body").addEventListener("focusout", () => setTimeout(() => { if (lib.pending) draw_library(); }));
+}

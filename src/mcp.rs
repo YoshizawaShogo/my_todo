@@ -399,7 +399,7 @@ impl Tool {
             ),
             Tool::AddLink => (
                 "関連資料を足す",
-                "タスクに URL（http/https）を付ける。title を省略すると URL から名前を作る。",
+                "タスクに関連資料（http/https の URL か、C:\\… や \\\\サーバー\\… のファイルの場所）を付ける。title を省略すると URL・ファイル名から名前を作る。図書館になければ図書館にも入る。",
                 json!({ "type": "object", "properties": {
                     "task_id": { "type": "integer" },
                     "url": { "type": "string" },

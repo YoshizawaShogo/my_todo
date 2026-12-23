@@ -16,6 +16,7 @@
         <legend class="tab_group_label">みんな</legend>
         <button type="button" class="tab" role="tab" data-tab="gantt">線表</button>
         <button type="button" class="tab" role="tab" data-tab="list">一覧</button>
+        <button type="button" class="tab" role="tab" data-tab="library" title="参考資料（URL・ファイルの場所）の置き場。読み込んだ他の人の資料もまとめて探せる">図書館</button>
       </fieldset>
       <fieldset class="tab_group" aria-label="自分だけ" title="自分の記録だけを扱うタブ。他の人の分は出ない">
         <legend class="tab_group_label">自分だけ</legend>
@@ -352,6 +353,33 @@
       <div class="view" id="view_help" hidden>
         <section class="list_section help_section" id="help_body"></section>
       </div>
+      <div class="view" id="view_library" hidden>
+        <section class="list_section library_section">
+          <div class="lib_top">
+            <label class="lib_field lib_search">
+              <span class="lib_field_label">🔍 探す</span>
+              <input id="lib_q" type="search" placeholder="名前・ファイル名・場所・持ち主・メモ・タスク名から（空白で区切ると全部を含むもの）　/ キーでここへ" autocomplete="off">
+            </label>
+            <label class="lib_field lib_adder">
+              <span class="lib_field_label">＋ 登録</span>
+              <input id="lib_add" type="text" placeholder="URL かファイルの場所（C:\… や \\サーバー\…）を貼る" autocomplete="off">
+              <button type="button" class="small_button primary" id="lib_add_button">登録</button>
+            </label>
+          </div>
+          <div class="lib_bar">
+            <span class="scale_switch lib_place_switch" id="lib_place" title="書庫：ふだんは出さずにしまっておく本。消すのは書庫からだけ"></span>
+            <fieldset class="chip_frame" aria-label="種類"><legend class="chip_frame_label">種類</legend><div id="lib_kinds" class="chip_group"></div></fieldset>
+            <fieldset class="chip_frame" aria-label="持ち主"><legend class="chip_frame_label">持ち主</legend><div id="lib_owners" class="chip_group"></div></fieldset>
+            <fieldset class="chip_frame" aria-label="そのほか"><legend class="chip_frame_label">そのほか</legend><div id="lib_extras" class="chip_group"></div></fieldset>
+            <button type="button" class="small_button" id="lib_clear" hidden title="種類・持ち主・そのほかの絞り込みを外す">絞り込みを外す</button>
+            <span class="lib_switches">
+              <span class="lib_switch_label">まとめ方</span><span class="scale_switch" id="lib_arrange"></span>
+              <span class="lib_switch_label">並び順</span><span class="scale_switch" id="lib_order"></span>
+            </span>
+          </div>
+          <div id="lib_body" class="lib_body"></div>
+        </section>
+      </div>
       <div class="view" id="view_history" hidden>
         <section class="list_section help_section history_section" id="history_body"></section>
       </div>
@@ -440,7 +468,7 @@
       <div class="links_box">
         <span class="field_label">関連資料</span>
         <ul class="link_list" id="detail_links"></ul>
-        <input id="detail_link_input" type="url" placeholder="URL を貼り付け（名前は自動で付く）" autocomplete="off">
+        <input id="detail_link_input" type="text" placeholder="URL かファイルの場所（C:\… や \\サーバー\…）を貼り付け" autocomplete="off">
       </div>
       <div class="field note_field" id="note_field"><span class="note_head"><span class="field_label">メモ</span><button type="button" class="small_button" id="note_expand" title="メモを大きく広げて書く（Esc か、外を押すと戻る）">広げる</button></span><textarea id="detail_note" rows="6" spellcheck="false"></textarea></div>
       <!-- Jira 課題（と線表では開始・終了予定日）は畳んでおく（一覧タブでは開いて出す） -->
@@ -472,6 +500,7 @@
   <script src="/jira.js"></script>
   <script src="/help.js"></script>
   <script src="/history.js"></script>
+  <script src="/library.js"></script>
   <script src="/licenses.js"></script>
   <script src="/database.js"></script>
   <script src="/alerts.js"></script>

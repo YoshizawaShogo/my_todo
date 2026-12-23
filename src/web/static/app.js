@@ -271,6 +271,52 @@ async function undo_redo(kind) {
   }
 }
 
+// ---------- 外へのリンク ----------
+// 関連資料・Jira などのリンクは、ふだんの既定のブラウザで開く（アプリが開く）。
+// my_todo の窓は my_todo を見るためだけのもので、ログインの情報がないので、そこでは開かない
+function open_external(url) {
+  api("POST", "/open_url", { url }).catch(() => {}); // 開けなかったことは api が知らせる
+}
+
+/// Windows のフルパスか（C:\… や \\サーバー\共有\…）。サーバーの link_service::is_local_path と同じ
+function is_local_path(s) {
+  return /^[A-Za-z]:[\\/]/.test(s) || /^(\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(s);
+}
+
+/// 他の人の資料で開けないもの：その人の PC のドライブのパス（C:\… など）。URL とネットワークの場所は開ける扱い
+function unreachable_for_others(location) {
+  return /^[A-Za-z]:[\\/]/.test(location);
+}
+
+/// 資料（関連資料・図書館の本）へのリンク。ファイルの場所はアプリが Windows で開く。
+/// peer（他の人の資料）でその人の PC のパスなら、押せない灰色の文字にする
+function resource_link(location, text, { peer = false, title = location, cls = "link_title" } = {}) {
+  if (peer && unreachable_for_others(location)) {
+    return el("span", { class: cls + " unreachable", title: `${location}\n他の人の PC のファイルなので、ここからは開けません` }, text);
+  }
+  if (is_local_path(location)) {
+    return el("a", { href: "#", class: cls + " local", title, onclick: (ev) => { ev.preventDefault(); open_external(location); } }, text);
+  }
+  return el("a", { href: location, target: "_blank", rel: "noopener noreferrer", class: cls, title }, text);
+}
+
+function external_link_of(ev) {
+  const a = ev.target instanceof Element ? ev.target.closest("a[href]") : null;
+  if (!a) return null;
+  const url = new URL(a.getAttribute("href"), location.href);
+  return (url.protocol === "http:" || url.protocol === "https:") && url.origin !== location.origin ? url.href : null;
+}
+
+for (const type of ["click", "auxclick"]) {
+  document.addEventListener(type, (ev) => {
+    if (ev.button !== 0 && ev.button !== 1) return;
+    const url = external_link_of(ev);
+    if (!url) return;
+    ev.preventDefault();
+    open_external(url);
+  }, true);
+}
+
 // ---------- 描画の道具 ----------
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -424,7 +470,7 @@ function link_mark(t) {
     title: "関連資料：\n" + t.links.map((l) => `・${l.title}`).join("\n") + (n === 1 ? "\n（クリックで開く）" : "\n（クリックで詳細に一覧）"),
     onclick: (ev) => {
       ev.stopPropagation();
-      if (n === 1) window.open(t.links[0].url, "_blank", "noopener,noreferrer");
+      if (n === 1) open_external(t.links[0].url);
       else if (t.peer) select_peer(t);
       else select(t.id, ev);
     },
@@ -884,6 +930,7 @@ function render() {
     else if (state.tab === "review") render_review();
     else if (state.tab === "jira") render_jira();
     else if (state.tab === "history") render_history();
+    else if (state.tab === "library") render_library();
     else if (state.tab === "licenses") render_licenses();
     else render_help();
     mark_cut_rows();
@@ -895,7 +942,7 @@ function render() {
   render_detail();
 }
 
-const TABS = ["gantt", "list", "work", "review", "jira", "history", "help", "licenses"];
+const TABS = ["gantt", "list", "library", "work", "review", "jira", "history", "help", "licenses"];
 
 function switch_tab(tab) {
   if (state.tab === tab) return;
@@ -1247,7 +1294,7 @@ function render_detail_links(task) {
   // 名前の変更中は描き直さない
   if (listEl.querySelector("input")) return;
   listEl.replaceChildren(...task.links.map((l) => {
-    const a = el("a", { href: l.url, target: "_blank", rel: "noopener noreferrer", class: "link_title", title: `${l.url}\n（名前は ✎・ダブルクリック・F2 で変えられる）` }, l.title);
+    const a = resource_link(l.url, l.title, { title: `${l.url}\n（名前は ✎・ダブルクリック・F2 で変えられる）` });
     a.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
       const input = el("input", { type: "text", class: "link_rename" });
@@ -1637,7 +1684,8 @@ function setup_detail() {
     if (ev.key === "Enter" && !ev.isComposing) addLink();
   });
   linkInput.addEventListener("paste", () => setTimeout(() => {
-    if (/^https?:\/\/\S+$/.test(linkInput.value.trim())) addLink();
+    const v = linkInput.value.trim().replace(/^"(.*)"$/, "$1");
+    if (/^https?:\/\/\S+$/.test(v) || is_local_path(v)) addLink();
   }, 0));
   // 打ってすぐ再読み込み・タブを閉じたときも、メモを失わないよう送っておく（keepalive でページが閉じても届く）
   window.addEventListener("pagehide", () => {
@@ -1741,7 +1789,10 @@ function setup() {
         return;
       }
     }
-    if (ev.key === "/" && !typing && !mod) {
+    if (ev.key === "/" && !typing && !mod && state.tab === "library") {
+      ev.preventDefault();
+      focus_library_search();
+    } else if (ev.key === "/" && !typing && !mod) {
       ev.preventDefault();
       begin_add("inbox");
     } else if (ev.key === "F2" && !typing && !mod) {
@@ -1792,9 +1843,37 @@ function setup() {
   document.addEventListener("dragover", (ev) => {
     if (dropMark.el && !(ev.target instanceof Element && ev.target.closest("[data-task_id], .gantt_header .gantt_name, #inbox_header, .peer_header"))) clear_drop_marks();
   });
+  setup_single_tab();
+  setup_library();
   // 画面を閉じたらアプリに知らせる（ほかに開いている画面がなければ、1 分ほどでアプリが終わる）
   window.addEventListener("pagehide", () => { navigator.sendBeacon("/api/bye"); });
   load_jira_config().then(() => render_detail());
   setup_detail();
   reload();
+}
+
+// ---------- 開くのは 1 つだけ ----------
+// 同じブラウザで my_todo の画面がもう開いていたら、あとから開いた画面は閉じる（起動し直したとき・ブラウザが前のタブを戻したときなど）。
+// 閉じられない画面（自分で開いたタブなど）は、ほかで開いていることを出して、操作できないようにする
+function setup_single_tab() {
+  if (!("BroadcastChannel" in window)) return;
+  const channel = new BroadcastChannel("my_todo_screen");
+  let duplicate = false;
+  // 先に開いた画面だけが返事をする（同時に開いても、両方が閉じないように）
+  const born = performance.timeOrigin;
+  channel.onmessage = (ev) => {
+    const m = ev.data || {};
+    if (m.type === "hello" && !duplicate && born < m.born) channel.postMessage({ type: "here" });
+    else if (m.type === "here" && !duplicate) {
+      duplicate = true;
+      channel.close();
+      window.close();
+      // 閉じられなかったとき
+      setTimeout(() => {
+        document.body.replaceChildren(el("p", { class: "duplicate_notice" },
+          "my_todo はほかのタブで開いています。このタブは閉じてください。"));
+      }, 300);
+    }
+  };
+  channel.postMessage({ type: "hello", born });
 }

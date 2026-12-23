@@ -5,6 +5,7 @@ pub mod agenda_service;
 pub mod analysis_service;
 pub mod calendar;
 pub mod jira_service;
+pub mod library_service;
 pub mod link_service;
 pub mod peer_link_service;
 pub mod review_service;

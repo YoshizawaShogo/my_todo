@@ -1789,3 +1789,91 @@ body.dep_linking .progress_knob { display: none; }
 .license_authors { color: var(--muted); font-size: 12px; }
 .license_block summary { cursor: pointer; color: var(--accent); font-size: 12px; margin-top: 4px; }
 .license_text { white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; max-height: 420px; overflow: auto; margin: 6px 0; }
+.duplicate_notice { margin: 40px; font-size: 16px; color: var(--text); }
+
+/* ---------- 図書館 ---------- */
+.lib_top { display: flex; gap: 16px; padding: 14px 16px 4px; }
+/* 見出し（薄い灰色の地）と入力欄（白）を、枠線と同じ色の線で分ける */
+.lib_field { display: flex; align-items: stretch; background: var(--panel); border: 1px solid var(--frame); border-radius: 8px; overflow: hidden; }
+.lib_field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent_soft); }
+.lib_field_label { flex: none; display: flex; align-items: center; padding: 0 14px; font-size: 13px; font-weight: 600; color: var(--text); background: var(--bg); border-right: 1px solid var(--frame); }
+.lib_field:focus-within .lib_field_label { border-right-color: var(--accent); }
+.lib_field input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 14px; padding: 9px 12px; color: var(--text); }
+.lib_field .small_button { align-self: center; margin-right: 6px; }
+.lib_search { flex: 3; }
+.lib_adder { flex: 2; }
+.lib_bar { display: flex; align-items: center; gap: 10px; padding: 12px 16px 8px; flex-wrap: wrap; }
+.lib_switches [hidden] { display: none; }
+.lib_place_switch { margin-left: 0; margin-right: 4px; }
+.lib_chip_n { margin-left: 5px; font-size: 10px; color: var(--muted); }
+.chip:disabled { opacity: .4; cursor: default; }
+.chip:disabled:hover { border-color: var(--border); color: var(--muted); }
+.lib_switches { display: inline-flex; align-items: center; gap: 4px; }
+.lib_switch_label { font-size: 11px; color: var(--muted); margin-left: 8px; }
+.lib_body { padding: 0 16px 24px; }
+.lib_group { margin-bottom: 16px; content-visibility: auto; contain-intrinsic-size: auto 300px; }
+.lib_group .section_title { margin: 8px 0 6px; padding: 0; }
+.lib_group .count { color: var(--muted); font-weight: normal; font-size: 12px; margin-left: 4px; }
+.lib_body mark { background: var(--accent_soft); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px var(--accent_soft); }
+.unreachable { color: var(--muted) !important; cursor: not-allowed; text-decoration: none !important; }
+a.link_title.local::before { content: "📄 "; }
+
+/* 長い名前は真ん中を省く：前（縮む・…で切る）と後ろ（縮まない）に分けてある。収まるときはつながって見える */
+.lib_mid { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.lib_mid_head { flex: 0 1 auto; min-width: 0; min-height: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.lib_mid_tail { flex: none; white-space: pre; }
+.lib_task { color: var(--text); text-decoration: none; }
+.lib_task:hover { color: var(--accent); text-decoration: underline; }
+
+/* 本棚の表示：背表紙（色はタグと同じ色相の仕組み） */
+.lib_shelf { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 3px 4px; padding: 12px 12px 0; background: var(--panel); border: 1px solid var(--frame); border-bottom: 8px solid var(--bar_done); border-radius: 6px 6px 2px 2px; perspective: 900px; }
+.lib_slot { display: flex; align-items: flex-end; height: var(--shelf, 280px); }
+.lib_spine {
+  position: relative; width: 34px; padding: 10px 0 26px; cursor: pointer;
+  height: min(calc(var(--shelf, 280px) - 8px), max(calc(var(--shelf, 280px) * 0.5 + var(--jit)), var(--need)));
+  background: hsl(var(--tag_h) var(--tag_s) var(--tag_bg_l)); color: hsl(var(--tag_h) var(--tag_s) var(--tag_fg_l));
+  border: 1px solid hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 22%)); border-radius: 3px 3px 1px 1px;
+  box-shadow: inset 3px 0 0 hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 8%)), inset -2px 0 0 hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 12%));
+  transition: transform .25s cubic-bezier(.2,.8,.2,1), opacity .25s, filter .25s;
+}
+.lib_spine:hover { transform: translateY(-8px); }
+.lib_spine_title { display: flex; height: 100%; writing-mode: vertical-rl; font-size: 12px; font-weight: 600; line-height: 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 auto; }
+.lib_spine_icon { position: absolute; bottom: 4px; left: 0; right: 0; text-align: center; font-size: 13px; }
+.lib_spine.unreachable { filter: grayscale(1); opacity: .55; }
+/* 棚の上の縁と下の板：つかんで上下に引っ張ると、棚の高さが変わる */
+.lib_shelf_grip { position: absolute; left: 0; right: 0; height: 10px; cursor: ns-resize; z-index: 2; }
+.lib_shelf_grip.top { top: -1px; border-radius: 6px 6px 0 0; }
+.lib_shelf_grip.bottom { bottom: -9px; }
+.lib_shelf_grip:hover, body.lib_resizing .lib_shelf_grip:active { background: var(--accent_soft); box-shadow: inset 0 0 0 1px var(--accent); }
+body.lib_resizing, body.lib_resizing * { cursor: ns-resize !important; user-select: none; }
+body.lib_resizing .lib_spine { transition: none; }
+.lib_shelf.searching .lib_spine:not(.hit) { opacity: .2; filter: grayscale(.8); }
+.lib_shelf.searching .lib_spine.hit { transform: translateY(-14px) scale(1.06); box-shadow: 0 10px 18px rgba(0, 0, 0, .18); z-index: 1; }
+.lib_shelf.searching .lib_spine.hit.unreachable { opacity: .7; }
+.lib_spine.selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 抜き出した本の表紙 */
+.lib_cover_back { position: fixed; inset: 0; background: rgba(0, 0, 0, .28); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.lib_cover { display: flex; gap: 20px; padding: 20px; background: var(--panel); border-radius: 10px; box-shadow: 0 18px 48px rgba(0, 0, 0, .3); max-width: 720px; width: 70vw; transform-origin: center; }
+.lib_cover_face {
+  flex: none; width: 210px; height: 290px; display: flex; flex-direction: column; justify-content: space-between; padding: 20px 16px 14px; cursor: pointer; text-align: left; font: inherit;
+  background: hsl(var(--tag_h) var(--tag_s) var(--tag_bg_l)); color: hsl(var(--tag_h) var(--tag_s) var(--tag_fg_l));
+  border: 1px solid hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 22%)); border-left: 10px solid hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 14%)); border-radius: 3px 8px 8px 3px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .16); transition: transform .15s;
+}
+.lib_cover_face:hover:not(.unreachable) { transform: translateY(-3px); }
+.lib_cover_face.unreachable { filter: grayscale(1); opacity: .7; }
+.lib_cover_icon { font-size: 34px; }
+.lib_cover_title { font-size: 18px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.lib_cover_open { font-size: 11px; opacity: .8; }
+.lib_cover_info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.lib_cover_name { font: inherit; font-size: 16px; font-weight: 700; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+.lib_cover_name:focus { border-color: var(--accent); outline: none; }
+.lib_cover_name_text { font-size: 16px; font-weight: 700; }
+.lib_cover_note { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; font-size: 12px; line-height: 1.6; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.lib_cover_note strong { color: var(--text); font-size: 13px; }
+.lib_cover_place { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; user-select: all; }
+.lib_cover_memo { width: 100%; flex: 1; min-height: 100px; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
+.lib_cover_memo:focus { border-color: var(--accent); outline: none; }
+.lib_cover_memo_text { flex: 1; margin: 0; white-space: pre-wrap; font: inherit; font-size: 13px; color: var(--text); }
+.lib_cover_buttons { display: flex; justify-content: flex-end; gap: 8px; }

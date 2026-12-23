@@ -17,7 +17,8 @@ use crate::service::analysis_service::{self, Board, PeerSource};
 use crate::service::template_service::{self, Template, TemplateSummary};
 use crate::service::work_service::{self, DaySummary, SaveDay, Settings, SettingsPatch, WorkDay};
 use crate::service::{
-    ServiceError, link_service, peer_link_service, review_service, task_service, undo_service,
+    ServiceError, library_service, link_service, peer_link_service, review_service, task_service,
+    undo_service,
 };
 
 pub fn router() -> Router<AppState> {
@@ -37,6 +38,12 @@ pub fn router() -> Router<AppState> {
         .route("/tasks/create_many", post(create_tasks))
         .route("/tasks/{id}/events", get(list_events))
         .route("/tasks/{id}/links", post(add_link))
+        .route("/library", get(get_library))
+        .route("/books", post(add_book))
+        .route(
+            "/books/{id}",
+            axum::routing::patch(update_book).delete(delete_book),
+        )
         .route(
             "/dependencies",
             post(add_dependency).delete(remove_dependency),
@@ -72,6 +79,7 @@ pub fn router() -> Router<AppState> {
         .route("/about", get(about))
         .route("/databases", get(list_databases))
         .route("/databases/open", post(open_database))
+        .route("/open_url", post(open_url))
         .route("/databases/forget", post(forget_database))
         .route("/databases/pick", post(pick_database))
         .route("/templates", get(list_templates).post(save_template))
@@ -580,6 +588,28 @@ async fn send_jira(State(s): State<AppState>, Json(q): Json<SendRequest>) -> Res
         Ok(Err(e)) => jira_error(e),
         Err(e) => jira_error(format!("送信が途中で止まりました: {e}")),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct OpenUrl {
+    url: String,
+}
+
+/// 画面の中のリンク・資料を開く。URL はふだんの既定のブラウザで（my_todo の窓にはログインの情報がないため）、
+/// ファイルの場所は Windows に任せて開く。プログラム・スクリプト・ショートカットは開かない（資料として開くものではない）
+async fn open_url(Json(req): Json<OpenUrl>) -> Result<StatusCode, ApiError> {
+    let url = link_service::normalize_url(&req.url)?;
+    if link_service::is_local_path(&url) && link_service::is_executable_path(&url) {
+        return Err(ApiError(ServiceError::Invalid(
+            "プログラムやスクリプトのファイルは、ここからは開きません".into(),
+        )));
+    }
+    // つながっていないサーバーの場所は待たされることがあるので、要求を受ける処理を止めない
+    tokio::task::spawn_blocking(move || super::open_external(&url))
+        .await
+        .map_err(|e| ApiError(ServiceError::Invalid(e.to_string())))?
+        .map_err(|e| ApiError(ServiceError::Invalid(e)))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// アプリの版と開いている DB（起動済みかの確認・新しい版の検知に使う）
@@ -1349,12 +1379,7 @@ async fn add_link(
     Json(req): Json<NewLink>,
 ) -> ApiResult<Task> {
     let url = link_service::normalize_url(&req.url)?;
-    let title = match req.title.filter(|t| !t.trim().is_empty()) {
-        Some(t) => t,
-        None => crate::link_title::fetch_title(&url)
-            .await
-            .unwrap_or_default(),
-    };
+    let title = title_for(&url, req.title).await;
     with_conn(&s, |c| {
         let label = format!(
             "「{}」に関連資料を追加",
@@ -1369,6 +1394,99 @@ async fn add_link(
         task_service::get_task(c, id)
     })
     .map(Json)
+}
+
+/// 資料の名前：指定がなければ、URL ならリンク先のページの名前（取れなければ空で、あとで場所から決める）。
+/// ファイルの場所は読みに行かない（空にして、ファイル名にする）
+async fn title_for(location: &str, given: Option<String>) -> String {
+    match given.filter(|t| !t.trim().is_empty()) {
+        Some(t) => t,
+        None if link_service::is_local_path(location) => String::new(),
+        None => crate::link_title::fetch_title(location)
+            .await
+            .unwrap_or_default(),
+    }
+}
+
+// ---------- 図書館 ----------
+
+/// 自分の図書館（他の人の分は /peers の board.books と関連資料から画面がまとめる）
+async fn get_library(State(s): State<AppState>) -> ApiResult<Vec<library_service::Book>> {
+    with_conn(&s, library_service::list).map(Json)
+}
+
+#[derive(serde::Deserialize)]
+struct NewBook {
+    location: String,
+    title: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct AddedBook {
+    book: library_service::Book,
+    /// 新しく足したか（同じ場所がすでにあれば false で、その本を返す）
+    added: bool,
+}
+
+async fn add_book(State(s): State<AppState>, Json(req): Json<NewBook>) -> ApiResult<AddedBook> {
+    let location = link_service::normalize_url(&req.location)?;
+    let title = title_for(&location, req.title).await;
+    with_conn(&s, |c| {
+        if library_service::contains(c, &location)? {
+            let (book, _) = library_service::add(c, &location, &title)?;
+            return Ok(AddedBook { book, added: false });
+        }
+        let name = if title.trim().is_empty() {
+            link_service::fallback_title(&location)
+        } else {
+            title.clone()
+        };
+        let label = format!("図書館に「{name}」を登録");
+        let (book, added) =
+            undo_service::record(c, &label, |c| library_service::add(c, &location, &title))?;
+        Ok(AddedBook { book, added })
+    })
+    .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+struct BookPatch {
+    title: Option<String>,
+    memo: Option<String>,
+    /// true で書庫へ、false で本棚へ
+    archived: Option<bool>,
+}
+
+async fn update_book(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Json(p): Json<BookPatch>,
+) -> ApiResult<library_service::Book> {
+    with_conn(&s, |c| {
+        let book = library_service::get(c, id)?;
+        let label = match (&p.title, &p.memo, p.archived) {
+            (None, None, Some(true)) => format!("「{}」を書庫へ移す", book.title),
+            (None, None, Some(false)) => format!("「{}」を本棚へ戻す", book.title),
+            (Some(_), None, None) => format!("本「{}」の名前", book.title),
+            (None, Some(_), None) => format!("本「{}」のメモ", book.title),
+            _ => format!("本「{}」の変更", book.title),
+        };
+        undo_service::record(c, &label, |c| {
+            library_service::update(c, id, p.title.as_deref(), p.memo.as_deref(), p.archived)
+        })
+    })
+    .map(Json)
+}
+
+async fn delete_book(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    with_conn(&s, |c| {
+        let label = format!("書庫から「{}」を消す", library_service::get(c, id)?.title);
+        undo_service::record(c, &label, |c| library_service::delete(c, id))
+    })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(serde::Deserialize)]

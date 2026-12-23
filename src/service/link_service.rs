@@ -8,24 +8,85 @@ use crate::model::TaskLink;
 const MAX_URL_LEN: usize = 2048;
 const MAX_TITLE_CHARS: usize = 200;
 
-/// http:// か https:// の URL だけを受け付ける（javascript: などをリンクにしない）
+/// Windows のフルパス（C:\… のようなドライブから始まるものと、\\サーバー\共有\… のネットワークの場所）。
+/// パスはエクスプローラーの「パスのコピー」で付く前後の " を外し、/ を \ にそろえる
+/// パスはエクスプローラーの「パスのコピー」で付く前後の " を外し、/ を \\ にそろえる
 pub fn normalize_url(url: &str) -> ServiceResult<String> {
     let url = url.trim();
     if url.len() > MAX_URL_LEN {
         return Err(ServiceError::Invalid("URL が長すぎます".into()));
     }
-    let parsed = reqwest::Url::parse(url)
-        .map_err(|_| ServiceError::Invalid(format!("URL として読めません: {url}")))?;
+    let unquoted = url.trim_matches('"').trim();
+    if is_local_path(unquoted) {
+        return Ok(unquoted.replace('/', "\\"));
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| {
+        ServiceError::Invalid(format!(
+            "URL かファイルの場所（C:\\… や \\\\サーバー\\…）として読めません: {url}"
+        ))
+    })?;
     match parsed.scheme() {
         "http" | "https" if parsed.host_str().is_some() => Ok(parsed.to_string()),
         _ => Err(ServiceError::Invalid(
-            "関連資料には http:// か https:// の URL を貼ってください".into(),
+            "関連資料には http:// か https:// の URL か、ファイルの場所（C:\\… や \\\\サーバー\\…）を貼ってください".into(),
         )),
     }
 }
+/// Windows のフルパスか（ドライブから：C:\…、ネットワーク：\\サーバー\共有…）
+/// Windows のフルパスか（ドライブから：C:\\…、ネットワーク：\\\\サーバー\\共有…）
+pub fn is_local_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    let drive =
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    let unc = (s.starts_with("\\\\") || s.starts_with("//"))
+        && s[2..].split(['\\', '/']).filter(|p| !p.is_empty()).count() >= 2;
+    drive || unc
+}
 
-/// 表示名がないときの名前：ホスト名とパス（長ければ途中を省く）
+/// 開くと危ないファイル（プログラム・スクリプト・ショートカット）か。資料として開くのは断る
+pub fn is_executable_path(s: &str) -> bool {
+    const RISKY: &[&str] = &[
+        "exe",
+        "com",
+        "bat",
+        "cmd",
+        "ps1",
+        "psm1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "msi",
+        "msp",
+        "scr",
+        "pif",
+        "lnk",
+        "url",
+        "hta",
+        "cpl",
+        "reg",
+        "jar",
+        "appref-ms",
+        "application",
+    ];
+    let name = s.rsplit(['\\', '/']).next().unwrap_or(s);
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| RISKY.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// 表示名がないときの名前：ファイルの場所ならファイル名、URL ならホスト名とパス（長ければ途中を省く）
 pub fn fallback_title(url: &str) -> String {
+    // ファイルの場所なら、ファイル名（フォルダならフォルダ名）
+    if is_local_path(url) {
+        return url
+            .trim_end_matches('\\')
+            .rsplit('\\')
+            .next()
+            .unwrap_or(url)
+            .to_string();
+    }
     let Ok(u) = reqwest::Url::parse(url) else {
         return url.to_string();
     };
@@ -42,7 +103,7 @@ pub fn fallback_title(url: &str) -> String {
     }
 }
 
-fn normalize_title(title: &str, url: &str) -> String {
+pub fn normalize_title(title: &str, url: &str) -> String {
     let t: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
     let t: String = t.chars().take(MAX_TITLE_CHARS).collect();
     if t.is_empty() { fallback_title(url) } else { t }
@@ -68,6 +129,11 @@ pub fn add_link(
         params![task_id, order, url, title, now_text()],
     )?;
     let id = tx.last_insert_rowid();
+    // 図書館にもなければ入れる（同じ場所の本があれば、そちらの名前・メモのまま）
+    tx.execute(
+        "INSERT OR IGNORE INTO book (location, title, created_at) VALUES (?1, ?2, ?3)",
+        params![url, title, now_text()],
+    )?;
     tx.commit()?;
     Ok(TaskLink { id, url, title })
 }

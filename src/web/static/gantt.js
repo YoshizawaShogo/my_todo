@@ -564,9 +564,11 @@ function progress_geometry(t, span, ctx, inf = info(t)) {
   const n = days.length;
   const pct = inf.progress.percent;
   const k = (pct / 100) * n; // こなした平日の数
+  // 0% はバーの左端、100% はバーの右端（期間の端の土日も含めて塗る・塗らない。
+  // 平日の端にすると、土曜始まりのバーは 0% でも土日が塗られ、つまみをそれより左へ動かせない）
   const x_at = (v) => {
-    if (v <= 0) return ctx.x_of(days[0]);
-    if (v >= n) return ctx.x_of(days[n - 1]) + GANTT_DAY_W;
+    if (v <= 0) return ctx.x_of(span.start);
+    if (v >= n) return ctx.x_of(span.end) + GANTT_DAY_W;
     const i = Math.floor(v);
     return ctx.x_of(days[i]) + (v - i) * GANTT_DAY_W;
   };
