@@ -547,40 +547,54 @@ function lib_when(at, none) {
   return day.slice(0, 4) === today.slice(0, 4) ? month : `${day.slice(0, 4)}年${month}`;
 }
 
-/// 棚に挟む仕切り板。区切りの最初の本 → { label, n: その区切りの冊数 }。名前順と、見つけた本を当たり方の順に並べているときは挟まない
-function lib_dividers(items, tokens) {
-  const at = new Map();
-  if (lib.order === "name" || (tokens.length && lib.hitsOnly)) return at;
-  let last = null;
+/// 登録順・最近見た順の区間 [{ label, items }]。名前順と、見つけた本を当たり方の順に並べているときは分けない（label なしの 1 つ）
+function lib_periods(items, tokens) {
+  if (lib.order === "name" || (tokens.length && lib.hitsOnly)) return [{ label: null, items }];
+  const out = [];
   for (const it of items) {
     const label = lib.order === "opened" ? lib_when(it.opened_at, "まだ開いていない") : lib_when(it.created_at, "登録日が不明");
-    if (last?.label !== label) at.set(it, last = { label, n: 0 });
-    last.n++;
+    if (out[out.length - 1]?.label !== label) out.push({ label, items: [] });
+    out[out.length - 1].items.push(it);
   }
-  return at;
+  return out;
+}
+
+function draw_spine(it, tokens, pop) {
+  const elsewhere = lib_found_elsewhere(it);
+  const why = [...new Set(elsewhere.map((h) => LIB_WHY[h.f]))];
+  return el("div", {
+    class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
+    style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
+    title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}`,
+    onclick: (ev) => show_book_cover(it, ev.currentTarget),
+  }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
+  el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))),
+  el("span", { class: "lib_spine_label" }, lib_label(it)));
+}
+
+/// 1 つの区間の本。区間なら、最初に仕切り板、上に横書きの見出しと、区間の終わりまでの線を付ける。
+/// 見出しの幅に入る冊数までを板とひとまとまりにして、見出しが棚からはみ出したり、板だけが段の終わりに残ったりしないようにする
+function draw_period({ label, items }, tokens, pop) {
+  const spines = items.map((it) => draw_spine(it, tokens, pop));
+  if (label === null) return spines.map((sp) => el("div", { class: "lib_slot" }, sp));
+  const text = `${label}（${items.length}）`;
+  const width = 16 + [...text].reduce((n, ch) => n + (/[0-9]/.test(ch) ? 7.5 : 12.5), 0);
+  const k = Math.ceil(width / 36); // 背表紙 1 冊の幅（34px）と隙間
+  return [
+    el("div", { class: "lib_slot lib_period", style: `min-width:${Math.ceil(width)}px` },
+      el("span", { class: "lib_period_label" }, text), el("div", { class: "lib_divider" }), ...spines.slice(0, k)),
+    ...spines.slice(k).map((sp) => el("div", { class: "lib_slot" }, sp)),
+  ];
 }
 
 function draw_shelves(groups, tokens) {
   const pop = tokens.length && !lib.hitsOnly; // 棚の並びのまま、当たった本を手前に出す
   return groups.map((g) => {
-    const dividers = lib_dividers(g.items, tokens);
+    const periods = lib_periods(g.items, tokens);
     return el("div", { class: "lib_group" },
       el("h3", { class: "section_title" }, g.title, el("span", { class: "count" }, tokens.length ? `（${g.total} 冊のうち ${g.hits} 冊）` : `（${g.total}）`)),
-      el("div", { class: "lib_shelf" + (pop ? " searching" : "") },
-        ...g.items.map((it) => {
-          const elsewhere = lib_found_elsewhere(it);
-          const why = [...new Set(elsewhere.map((h) => LIB_WHY[h.f]))];
-          const spine = el("div", {
-            class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
-            style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
-            title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}`,
-            onclick: (ev) => show_book_cover(it, ev.currentTarget),
-          }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
-          el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))), el("span", { class: "lib_spine_label" }, lib_label(it)));
-          const d = dividers.get(it);
-          // 仕切り板は最初の本と組にして、板だけが段の終わりに残らないようにする
-          return el("div", { class: "lib_slot" }, d ? el("div", { class: "lib_divider", title: `${d.label}：${d.n} 冊` }, `${d.label}（${d.n}）`) : "", spine);
-        }),
+      el("div", { class: "lib_shelf" + (pop ? " searching" : "") + (periods[0].label !== null ? " dated" : "") },
+        ...periods.flatMap((p) => draw_period(p, tokens, pop)),
         el("div", { class: "lib_shelf_grip top", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, -1) }),
         el("div", { class: "lib_shelf_grip bottom", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, 1) })));
   });
@@ -643,6 +657,11 @@ function show_book_cover(it, spine) {
   const memo = it.own
     ? el("textarea", { class: "lib_cover_memo" + (lib_field_marks(it, "memo").length ? " found" : ""), rows: 4, placeholder: "メモ（この本について）", onchange: (ev) => save_book(it, { memo: ev.target.value }) }, it.memo)
     : it.memo ? el("pre", { class: "lib_cover_memo_text" }, lib_highlight(it.memo, lib_field_marks(it, "memo"))) : "";
+  const copy = (what, text) => el("button", {
+    type: "button", class: "small_button lib_copy", title: `${what}をコピー`,
+    onclick: () => navigator.clipboard.writeText(text()).then(() => toast(`${what}をコピーしました`), () => toast("コピーできませんでした", "error")),
+  }, "コピー");
+  const where = is_local_path(it.location) ? "フルパス" : "URL";
   const cover = el("div", { class: "lib_cover" },
     el("button", {
       type: "button", style: lib_tone(it), class: "lib_cover_face" + lib_cloth(it) + (it.openable ? "" : " unreachable"),
@@ -654,18 +673,22 @@ function show_book_cover(it, spine) {
         el("span", { class: "lib_cover_open" }, it.openable ? "押すと開く" : "開けません"),
         el("span", { class: "lib_cover_label" }, lib_label(it)))),
     el("div", { class: "lib_cover_info" },
-      it.own
-        ? el("input", {
-          type: "text", class: "lib_cover_name", value: it.title, title: "名前（空にするとファイル名・アドレスに戻る）",
-          onchange: async (ev) => {
-            const book = await save_book(it, { title: ev.target.value });
-            ev.target.value = book.title;
-            cover.querySelector(".lib_cover_title").textContent = lib_shown_title({ ...it, title: book.title });
-          },
-          onkeydown: (ev) => { if (ev.key === "Enter" && !ev.isComposing) ev.target.blur(); },
-        })
-        : el("div", { class: "lib_cover_name_text" }, it.title),
-      el("div", { class: "lib_cover_place" }, lib_highlight(it.shownLocation, lib_place_marks(it))),
+      el("div", { class: "lib_cover_row" },
+        it.own
+          ? el("input", {
+            type: "text", class: "lib_cover_name", value: it.title, title: "名前（空にするとファイル名・アドレスに戻る）",
+            onchange: async (ev) => {
+              const book = await save_book(it, { title: ev.target.value });
+              ev.target.value = book.title;
+              cover.querySelector(".lib_cover_title").textContent = lib_shown_title({ ...it, title: book.title });
+            },
+            onkeydown: (ev) => { if (ev.key === "Enter" && !ev.isComposing) ev.target.blur(); },
+          })
+          : el("div", { class: "lib_cover_name_text" }, it.title),
+        copy("名前", () => cover.querySelector(".lib_cover_name")?.value ?? it.title)),
+      el("div", { class: "lib_cover_row" },
+        el("div", { class: "lib_cover_place" }, lib_highlight(it.shownLocation, lib_place_marks(it))),
+        copy(where, () => it.location)),
       el("div", {}, `${LIB_KIND[it.kind].label} ・ `, lib_highlight(it.owner, lib_field_marks(it, "owner")), "の本"),
       el("div", { class: "lib_cover_opened" }, it.opened_at ? `最後に開いた日：${it.opened_at.slice(0, 10).replaceAll("-", "/")} ${it.opened_at.slice(11, 16)}` : "まだ開いていません"),
       it.own ? "" : el("div", { class: "lib_cover_note" },

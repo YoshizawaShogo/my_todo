@@ -36,6 +36,7 @@
   --drop: #2f6fde;
   /* 図書館の本棚だけの色（ほかの画面では使わない）。種類の色（本の上下の帯）は .lib_cloth */
   --lib_wood: #a08a74; /* 棚板・枠 */
+  --lib_mark_wood: #5f4c3b; /* 区間の仕切り板・線 */
   --lib_back: #f8f5ef; /* 棚の奥 */
   --lib_ink: #1c1814; /* 本の文字 */
   --lib_label: #fffdf8; /* ラベルの紙 */
@@ -1836,14 +1837,17 @@ a.link_title.local::before { content: "📄 "; }
 .lib_task:hover { color: var(--accent); text-decoration: underline; }
 
 /* 本棚の表示：背表紙（色はタグと同じ色相の仕組み） */
-.lib_shelf { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 2px; padding: 12px 12px 0; border: 1px solid var(--lib_wood);
+.lib_shelf { --row: var(--shelf, 280px); position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 2px; padding: 12px 12px 0; border: 1px solid var(--lib_wood);
   /* 何段に折り返しても、段ごとに棚板が付く（一番下は枠の線） */
-  background: repeating-linear-gradient(to bottom, transparent 0 var(--shelf, 280px), var(--lib_wood) var(--shelf, 280px) calc(var(--shelf, 280px) + 8px)) 0 12px no-repeat var(--lib_back); border-bottom: 8px solid var(--lib_wood); border-radius: 4px 4px 2px 2px; perspective: 900px; }
-/* 登録順・最近見た順で、棚に挟む仕切り板（ここからいつ） */
-.lib_divider { flex: none; width: 24px; height: calc(var(--shelf, 280px) - 8px); padding-top: 10px; line-height: 24px; writing-mode: vertical-rl; white-space: nowrap; overflow: hidden; font-size: 13px; font-weight: 700; color: var(--lib_ink); background: color-mix(in srgb, var(--lib_wood) 38%, #fff); border: 1px solid var(--lib_wood); border-bottom: 0; border-radius: 8px 8px 0 0; }
-.lib_slot:not(:first-child) .lib_divider { margin-left: 8px; }
-.lib_shelf.searching .lib_divider { opacity: .45; }
-.lib_slot { display: flex; align-items: flex-end; gap: 2px; height: var(--shelf, 280px); }
+  background: repeating-linear-gradient(to bottom, transparent 0 var(--row), var(--lib_wood) var(--row) calc(var(--row) + 8px)) 0 12px no-repeat var(--lib_back); border-bottom: 8px solid var(--lib_wood); border-radius: 4px 4px 2px 2px; perspective: 900px; }
+.lib_slot { position: relative; display: flex; align-items: flex-end; gap: 2px; height: var(--row); }
+/* 登録順・最近見た順：区間の始めに仕切り板、上に横書きの見出しと、区間の終わりまでの線。その分だけ段を高くする */
+.lib_shelf.dated { --row: calc(var(--shelf, 280px) + 20px); }
+.lib_shelf.dated .lib_slot::before { content: ""; position: absolute; top: 18px; left: 0; right: -2px; height: 2px; background: var(--lib_mark_wood); }
+.lib_shelf.dated .lib_slot:has(+ .lib_period)::before, .lib_shelf.dated .lib_slot:nth-last-child(3)::before { right: 0; } /* 区間の最後（棚の最後は、後ろにつかむ所が 2 つある） */
+.lib_period:not(:first-child) { margin-left: 12px; }
+.lib_divider { flex: none; align-self: stretch; width: 8px; background: linear-gradient(to right, var(--lib_mark_wood), var(--lib_wood) 60%, var(--lib_mark_wood)); border-radius: 3px 3px 0 0; }
+.lib_period_label { position: absolute; top: 0; left: 13px; line-height: 17px; white-space: nowrap; font-size: 12px; font-weight: 700; color: var(--lib_ink); }
 .lib_spine {
   position: relative; width: 34px; padding: calc(20px + var(--why, 0) * 18px) 0 38px; cursor: pointer;
   height: min(calc(var(--shelf, 280px) - 8px), max(calc(var(--shelf, 280px) * 0.5 + var(--jit)), var(--need)));
@@ -1903,6 +1907,9 @@ body.lib_resizing .lib_spine { transition: none; }
 .lib_cover_opened { font-size: 12px; color: var(--muted); }
 .lib_cover_note { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; font-size: 12px; line-height: 1.6; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .lib_cover_note strong { color: var(--text); font-size: 13px; }
+.lib_cover_row { display: flex; align-items: center; gap: 8px; }
+.lib_cover_row > :first-child { flex: 1; min-width: 0; }
+.lib_copy { flex: none; font-size: 11px; padding: 2px 8px; }
 .lib_cover_place { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; user-select: all; }
 .lib_cover_memo { width: 100%; flex: 1; min-height: 100px; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
 /* 書ける欄の中の文字には色を付けられないので、メモに当たったときは欄を囲む */
