@@ -29,13 +29,13 @@ const LIB_ORDER_TIP = { recent: "新しく登録した本から", opened: "最�
 // 本棚の 1 段の高さ（棚の上の縁か下の板を上下に引っ張って変える。背表紙はこの中で名前の長さに合わせて伸びる）
 const LIB_SHELF_MIN = 120;
 const LIB_SHELF_MAX = 720;
-const LIB_PLACE = { open: "出している本", archive: "書庫" };
+// 置き場。見つからない本は、押したときにファイルがなかった本（アプリが自動で移し、また開けたら戻す）
+const LIB_PLACE = { open: "本棚", missing: "見つからない本", archive: "書庫" };
 // そのほかの絞り込み（選んだものをすべて満たす本だけ）
 const LIB_EXTRAS = [
   ["with_task", "タスクあり", (it) => it.tasks.length > 0],
   ["no_task", "タスクなし", (it) => it.tasks.length === 0],
   ["with_memo", "メモあり", (it) => !!it.memo],
-  ["missing", "見つからなかった", (it) => !!it.missing_at],
 ];
 // 検索で当たった場所の重み（大きいほど上に出す）。つながっているタスクの名前は低め
 const LIB_FIELDS = [
@@ -56,10 +56,10 @@ const lib = {
   order: LIB_ORDER[load_json("library_order", "name")] ? load_json("library_order", "name") : "name",
   kinds: new Set(load_json("library_kinds", [])), // 空ならすべて
   owners: new Set(load_json("library_owners", [])), // 持ち主のキー（"self" か相手の場所）。空ならすべて
-  extras: new Set(load_json("library_extras", [])),
+  extras: new Set(load_json("library_extras", []).filter((k) => LIB_EXTRAS.some(([x]) => x === k))),
   hitsOnly: load_json("library_hits_only", true), // 探しているとき、当たった本だけを並べるか（切ると、棚の並びのまま当たった本を手前に出す）
   fuzzy: load_json("library_fuzzy", true), // 打ち間違いも探すか（そのままでは見つからない語だけ、近い文字列を探す）
-  place: "open", // 出している本か書庫か（開き直したら出している本から）
+  place: "open", // どの置き場を見ているか（開き直したら本棚から）
   // 開けない本（他の人の PC の中のファイル）も出すか。ふだんは出さない
   showUnreachable: load_json("library_show_unreachable", false),
   shelfPx: Math.min(LIB_SHELF_MAX, Math.max(LIB_SHELF_MIN, Number(load_json("library_shelf_px", 280)) || 280)),
@@ -338,9 +338,21 @@ function lib_mid(text, marks = []) {
 // ---------- 並べる ----------
 
 /// 絞り込み・検索を通った本を、まとめ方ごとのまとまり（中は並び順）にする。[{ key, title, items }]
-/// 今の置き場（出している本・書庫）にある本。書庫は自分の本だけ（他の人の書庫は出さない）
-function lib_in_place(items) {
-  return items.filter((it) => lib.place === "archive" ? it.own && it.archived : !it.archived);
+/// 今の置き場（本棚・書庫）にある本。書庫は自分の本だけ（他の人の書庫は出さない）
+function lib_in_place(items, place = lib.place) {
+  return items.filter((it) => {
+    if (place === "archive") return it.own && it.archived;
+    return !it.archived && Boolean(it.missing_at) === (place === "missing");
+  });
+}
+
+/// 本棚を探しているときの、見つからない本のほうにある当たり。登録していなかったと思い違いしないように知らせる
+function lib_missing_hint(items, tokens) {
+  if (lib.place !== "open" || !tokens.length) return "";
+  const n = lib_in_place(items, "missing").filter((it) => lib_passes(it) && lib_match(it, tokens)).length;
+  if (!n) return "";
+  return el("p", { class: "lib_hint" }, `「見つからない本」に ${n} 冊あります `,
+    el("button", { type: "button", class: "small_button", onclick: () => { lib.place = "missing"; render_library(); } }, "見る"));
 }
 
 /// 絞り込み（種類・持ち主・そのほか）を通るか。except に挙げた絞り込みは見ない（チップの件数を数えるため）
@@ -401,7 +413,8 @@ function draw_library_bar() {
       label + (counts[k] !== undefined ? `（${counts[k]}）` : ""))));
   const items = lib.books === null ? [] : lib_items();
   sw("lib_place", LIB_PLACE, lib.place, (k) => { lib.place = k; }, {
-    open: items.filter((it) => !it.archived && (lib.showUnreachable || it.openable)).length,
+    open: lib_in_place(items, "open").filter((it) => lib.showUnreachable || it.openable).length,
+    missing: lib_in_place(items, "missing").filter((it) => lib.showUnreachable || it.openable).length,
     archive: items.filter((it) => it.own && it.archived).length,
   });
   sw("lib_found", LIB_FOUND, lib.hitsOnly ? "only" : "pop", (k) => { lib.hitsOnly = k === "only"; save_json("library_hits_only", lib.hitsOnly); });
@@ -453,18 +466,23 @@ function draw_library() {
   if (key === lib.drawn) return;
   lib.drawn = key;
   if (lib.place === "archive" && !lib_in_place(items).length) {
-    body.replaceChildren(el("p", { class: "empty_hint" }, "書庫は空です。出している本の「書庫へ」で移せます（ふだんは出さずにしまっておける。消すのは書庫からだけ）。"));
+    body.replaceChildren(el("p", { class: "empty_hint" }, "書庫は空です。本を押して出る表紙の「書庫へ」で移せます（ふだんは出さずにしまっておける。消すのは書庫からだけ）。"));
+    return;
+  }
+  if (lib.place === "missing" && !lib_in_place(items).length) {
+    body.replaceChildren(el("p", { class: "empty_hint" }, "見つからない本はありません。本を押したときにファイルがなければ、ここに移ります（ここで押して開けたら、本棚に戻ります）。"));
     return;
   }
   if (!items.length) {
     body.replaceChildren(el("p", { class: "empty_hint" }, "まだ本がありません。右上の「登録」の欄に URL かファイルの場所を貼ると登録できます。タスクに関連資料を足しても、ここに登録されます。"));
     return;
   }
+  const hint = lib_missing_hint(items, tokens);
   if (!groups.length || (tokens.length && !groups.some((g) => g.hits))) {
-    body.replaceChildren(el("p", { class: "empty_hint" }, tokens.length ? "見つかりません" : "絞り込みに合う本がありません"));
+    body.replaceChildren(hint, el("p", { class: "empty_hint" }, tokens.length ? "見つかりません" : "絞り込みに合う本がありません"));
     return;
   }
-  body.replaceChildren(...draw_shelves(groups, tokens));
+  body.replaceChildren(hint, ...draw_shelves(groups, tokens));
 }
 
 /// 背表紙・表紙の下のラベル（図書館の本の請求記号のラベルに見立てて、種類を書く）
@@ -493,6 +511,10 @@ async function open_book(it) {
     // 開けなかったことは api が知らせる
   }
   await refresh_library();
+  const missing = lib.missing[it.location];
+  if (it.archived || Boolean(it.missing_at) === Boolean(missing)) return;
+  if (missing) toast("ファイルが見つかりません。「見つからない本」へ移しました", "error");
+  else toast("開けたので、本棚へ戻しました");
 }
 
 /// つながっているタスクを開く（一覧タブで選ぶ）
@@ -515,7 +537,7 @@ function lib_task_links(it) {
   });
 }
 
-/// 置き場を動かすボタン：出している本は「書庫へ」、書庫の本は「本棚へ戻す」と「消す」。他の人の本にはない
+/// 置き場を動かすボタン：本棚の本は「書庫へ」、書庫の本は「本棚へ戻す」と「消す」。他の人の本にはない
 function lib_actions(it, before = () => {}) {
   if (!it.own) return [];
   const button = (label, cls, title, fn) => el("button", {
@@ -523,7 +545,7 @@ function lib_actions(it, before = () => {}) {
   }, label);
   if (!it.archived) return [button("書庫へ", "", "書庫へしまう（ふだんは出さない。書庫からいつでも戻せる）", () => archive_book(it, true))];
   return [
-    button("本棚へ戻す", "", "出している本に戻す", () => archive_book(it, false)),
+    button("本棚へ戻す", "", "本棚に戻す", () => archive_book(it, false)),
     button("消す", " danger", "図書館から消す（Ctrl+Z で戻せる。タスクの関連資料には影響しない）", () => delete_book(it)),
   ];
 }
@@ -571,13 +593,12 @@ function lib_time(at) {
 function draw_spine(it, tokens, pop) {
   const elsewhere = lib_found_elsewhere(it);
   const why = [...new Set(elsewhere.map((h) => LIB_WHY[h.f]))];
-  const tags = why.length + (it.missing_at ? 1 : 0);
   return el("div", {
     class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
-    style: `${lib_tone(it)}; ${lib_spine_style(it, tags)}`,
-    title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}${it.missing_at ? "\n前に押したとき、見つかりませんでした" : ""}`,
+    style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
+    title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}`,
     onclick: (ev) => show_book_cover(it, ev.currentTarget),
-  }, tags ? el("span", { class: "lib_spine_why" }, it.missing_at ? el("span", { class: "missing" }, "不明") : "", ...why.map((w) => el("span", {}, w))) : "",
+  }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
   el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))),
   el("span", { class: "lib_spine_label" }, lib_label(it)));
 }
@@ -700,7 +721,7 @@ function show_book_cover(it, spine) {
         el("div", { class: "lib_cover_place" }, lib_highlight(it.shownLocation, lib_place_marks(it))),
         copy(where, () => it.location)),
       el("div", {}, `${LIB_KIND[it.kind].label} ・ `, lib_highlight(it.owner, lib_field_marks(it, "owner")), "の本"),
-      it.missing_at ? el("div", { class: "lib_cover_missing" }, `見つかりませんでした（${lib_time(it.missing_at)}）。移動したか、名前が変わったかもしれません。また開けたら、この印は消えます。`) : "",
+      it.missing_at ? el("div", { class: "lib_cover_missing" }, `見つかりませんでした（${lib_time(it.missing_at)}）。移動したか、名前が変わったか、消されたかもしれません。`) : "",
       el("div", { class: "lib_cover_opened" }, it.opened_at ? `最後に開いた日：${lib_time(it.opened_at)}` : "まだ開いていません"),
       it.own ? "" : el("div", { class: "lib_cover_note" },
         el("strong", {}, "編集できません（読み取り専用）"),
@@ -731,13 +752,13 @@ async function add_book(text) {
   if (!location) return;
   const r = await api("POST", "/books", { location });
   if (!r.added && r.book.archived_at) {
-    // 書庫にある本を足そうとしたら、出している本に戻す
+    // 書庫にある本を足そうとしたら、本棚に戻す
     await api("PATCH", `/books/${r.book.id}`, { archived: false });
     toast(`「${r.book.title}」は書庫にあったので、本棚へ戻しました`);
   } else {
     toast(r.added ? `「${r.book.title}」を登録しました` : `「${r.book.title}」はもう登録してあります`);
   }
-  if (lib.place === "archive") lib.place = "open";
+  lib.place = lib.missing[r.book.location] ? "missing" : "open";
   await refresh_library();
 }
 
