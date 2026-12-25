@@ -445,7 +445,7 @@ function draw_library() {
   if (tokens.length && lib.hitsOnly) {
     groups = groups.filter((g) => g.hits).map((g) => ({ ...g, items: g.items.filter((it) => it.match).sort((a, b) => b.match.score - a.match.score) }));
   }
-  const key = JSON.stringify([lib.raw, people.raw, tokens, lib.fuzzy, lib.hitsOnly, lib.arrange, lib.order, lib.showUnreachable, [...lib.kinds], [...lib.owners], [...lib.extras], lib.place]);
+  const key = JSON.stringify([today_text(), lib.raw, people.raw, tokens, lib.fuzzy, lib.hitsOnly, lib.arrange, lib.order, lib.showUnreachable, [...lib.kinds], [...lib.owners], [...lib.extras], lib.place]);
   if (key === lib.drawn) return;
   lib.drawn = key;
   if (lib.place === "archive" && !lib_in_place(items).length) {
@@ -535,25 +535,55 @@ function lib_spine_style(it, why) {
   return `--why:${why}; --need:${need}px; --jit:${Math.abs(hash_text(it.key)) % 36}px`;
 }
 
+/// 登録順・最近見た順の区切り。近いほど細かく：今日・昨日・今週・先週（週は日曜から）、その前は月ごと
+function lib_when(at, none) {
+  if (!at) return none;
+  const day = at.slice(0, 10), today = today_text(), week = sunday_of(today);
+  if (day >= today) return "今日";
+  if (day === add_days(today, -1)) return "昨日";
+  if (day >= week) return "今週";
+  if (day >= add_days(week, -7)) return "先週";
+  const month = `${Number(day.slice(5, 7))}月`;
+  return day.slice(0, 4) === today.slice(0, 4) ? month : `${day.slice(0, 4)}年${month}`;
+}
+
+/// 棚に挟む仕切り板。区切りの最初の本 → { label, n: その区切りの冊数 }。名前順と、見つけた本を当たり方の順に並べているときは挟まない
+function lib_dividers(items, tokens) {
+  const at = new Map();
+  if (lib.order === "name" || (tokens.length && lib.hitsOnly)) return at;
+  let last = null;
+  for (const it of items) {
+    const label = lib.order === "opened" ? lib_when(it.opened_at, "まだ開いていない") : lib_when(it.created_at, "登録日が不明");
+    if (last?.label !== label) at.set(it, last = { label, n: 0 });
+    last.n++;
+  }
+  return at;
+}
+
 function draw_shelves(groups, tokens) {
   const pop = tokens.length && !lib.hitsOnly; // 棚の並びのまま、当たった本を手前に出す
-  return groups.map((g) => el("div", { class: "lib_group" },
-    el("h3", { class: "section_title" }, g.title, el("span", { class: "count" }, tokens.length ? `（${g.total} 冊のうち ${g.hits} 冊）` : `（${g.total}）`)),
-    el("div", { class: "lib_shelf" + (pop ? " searching" : "") },
-      ...g.items.map((it) => {
-        const elsewhere = lib_found_elsewhere(it);
-        const why = [...new Set(elsewhere.map((h) => LIB_WHY[h.f]))];
-        const spine = el("div", {
-          class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
-          style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
-          title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}`,
-          onclick: (ev) => show_book_cover(it, ev.currentTarget),
-        }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
-        el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))), el("span", { class: "lib_spine_label" }, lib_label(it)));
-        return el("div", { class: "lib_slot" }, spine);
-      }),
-      el("div", { class: "lib_shelf_grip top", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, -1) }),
-      el("div", { class: "lib_shelf_grip bottom", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, 1) }))));
+  return groups.map((g) => {
+    const dividers = lib_dividers(g.items, tokens);
+    return el("div", { class: "lib_group" },
+      el("h3", { class: "section_title" }, g.title, el("span", { class: "count" }, tokens.length ? `（${g.total} 冊のうち ${g.hits} 冊）` : `（${g.total}）`)),
+      el("div", { class: "lib_shelf" + (pop ? " searching" : "") },
+        ...g.items.map((it) => {
+          const elsewhere = lib_found_elsewhere(it);
+          const why = [...new Set(elsewhere.map((h) => LIB_WHY[h.f]))];
+          const spine = el("div", {
+            class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
+            style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
+            title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}`,
+            onclick: (ev) => show_book_cover(it, ev.currentTarget),
+          }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
+          el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))), el("span", { class: "lib_spine_label" }, lib_label(it)));
+          const d = dividers.get(it);
+          // 仕切り板は最初の本と組にして、板だけが段の終わりに残らないようにする
+          return el("div", { class: "lib_slot" }, d ? el("div", { class: "lib_divider", title: `${d.label}：${d.n} 冊` }, `${d.label}（${d.n}）`) : "", spine);
+        }),
+        el("div", { class: "lib_shelf_grip top", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, -1) }),
+        el("div", { class: "lib_shelf_grip bottom", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, 1) })));
+  });
 }
 
 /// 棚の上の縁（dir = -1：上へ引くと高くなる）か下の板（dir = 1：下へ引くと高くなる）を引っ張って、棚の高さを変える。

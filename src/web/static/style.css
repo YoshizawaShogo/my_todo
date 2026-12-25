@@ -1839,7 +1839,11 @@ a.link_title.local::before { content: "📄 "; }
 .lib_shelf { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 2px; padding: 12px 12px 0; border: 1px solid var(--lib_wood);
   /* 何段に折り返しても、段ごとに棚板が付く（一番下は枠の線） */
   background: repeating-linear-gradient(to bottom, transparent 0 var(--shelf, 280px), var(--lib_wood) var(--shelf, 280px) calc(var(--shelf, 280px) + 8px)) 0 12px no-repeat var(--lib_back); border-bottom: 8px solid var(--lib_wood); border-radius: 4px 4px 2px 2px; perspective: 900px; }
-.lib_slot { display: flex; align-items: flex-end; height: var(--shelf, 280px); }
+/* 登録順・最近見た順で、棚に挟む仕切り板（ここからいつ） */
+.lib_divider { flex: none; width: 24px; height: calc(var(--shelf, 280px) - 8px); padding-top: 10px; line-height: 24px; writing-mode: vertical-rl; white-space: nowrap; overflow: hidden; font-size: 13px; font-weight: 700; color: var(--lib_ink); background: color-mix(in srgb, var(--lib_wood) 38%, #fff); border: 1px solid var(--lib_wood); border-bottom: 0; border-radius: 8px 8px 0 0; }
+.lib_slot:not(:first-child) .lib_divider { margin-left: 8px; }
+.lib_shelf.searching .lib_divider { opacity: .45; }
+.lib_slot { display: flex; align-items: flex-end; gap: 2px; height: var(--shelf, 280px); }
 .lib_spine {
   position: relative; width: 34px; padding: calc(20px + var(--why, 0) * 18px) 0 38px; cursor: pointer;
   height: min(calc(var(--shelf, 280px) - 8px), max(calc(var(--shelf, 280px) * 0.5 + var(--jit)), var(--need)));
