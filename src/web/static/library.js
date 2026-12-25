@@ -268,7 +268,7 @@ function lib_title_marks(it, tokens) {
 }
 
 // 背表紙に付ける札（名前のほかで見つけたとき。背表紙の幅に入る短い言い方）
-const LIB_WHY = { title: "拡張子", file: "場所", place: "場所", owner: "持ち主", memo: "メモ", tasks: "タスク" };
+const LIB_WHY = { title: "拡張子", file: "リンク", place: "リンク", owner: "持ち主", memo: "メモ", tasks: "タスク" };
 
 /// 見えている名前のほかで見つけた言葉の、当たった場所（名前で当たっても、出していない拡張子なら含める）
 function lib_found_elsewhere(it) {
