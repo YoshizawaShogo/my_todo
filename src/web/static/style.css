@@ -1825,7 +1825,6 @@ body.dep_linking .progress_knob { display: none; }
 .lib_mark { background: var(--lib_found); color: var(--ink); border-radius: 2px; }
 .lib_spine_why { position: absolute; top: 15px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .lib_spine_why span { width: 32px; text-align: center; font-size: 10px; line-height: 16px; background: var(--lib_found); color: var(--ink); border-radius: 2px; }
-.lib_cover_found { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .unreachable { color: var(--muted) !important; cursor: not-allowed; text-decoration: none !important; }
 a.link_title.local::before { content: "📄 "; }
 
@@ -1901,6 +1900,8 @@ body.lib_resizing .lib_spine { transition: none; }
 .lib_cover_note strong { color: var(--text); font-size: 13px; }
 .lib_cover_place { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; user-select: all; }
 .lib_cover_memo { width: 100%; flex: 1; min-height: 100px; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
+/* 書ける欄の中の文字には色を付けられないので、メモに当たったときは欄を囲む */
+.lib_cover_memo.found { border-color: var(--lib_found); box-shadow: 0 0 0 2px var(--lib_found); }
 .lib_cover_memo:focus { border-color: var(--accent); outline: none; }
 .lib_cover_memo_text { flex: 1; margin: 0; white-space: pre-wrap; font: inherit; font-size: 13px; color: var(--text); }
 .lib_cover_buttons { display: flex; justify-content: flex-end; gap: 8px; }

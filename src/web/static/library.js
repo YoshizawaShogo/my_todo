@@ -35,12 +35,12 @@ const LIB_EXTRAS = [
 ];
 // 検索で当たった場所の重み（大きいほど上に出す）。つながっているタスクの名前は低め
 const LIB_FIELDS = [
-  ["title", "名前", 100],
-  ["file", "ファイル名", 60],
-  ["place", "フォルダ・URL", 40],
-  ["owner", "持ち主", 25],
-  ["memo", "メモ", 15],
-  ["tasks", "タスク名", 10],
+  ["title", 100],
+  ["file", 60],
+  ["place", 40],
+  ["owner", 25],
+  ["memo", 15],
+  ["tasks", 10],
 ];
 
 const lib = {
@@ -173,12 +173,12 @@ function lib_field_text(it, f) {
 }
 
 /// すべての言葉を含めば、点数（当たった場所の重みの合計）と、言葉ごとの当たった場所を返す。含まなければ null。
-/// found は { f: 項目, label, text: その項目の文字, s, e: 当たった範囲（text の中の位置） }
+/// found は { f: 項目, text: その項目の文字, s, e: 当たった範囲（text の中の位置） }
 function lib_match(it, tokens) {
   if (!tokens.length) return { score: 0, found: [] };
-  const fields = LIB_FIELDS.map(([f, label, w]) => {
+  const fields = LIB_FIELDS.map(([f, w]) => {
     const raw = lib_field_text(it, f);
-    return { f, label, w, raw, ...lib_norm(raw) };
+    return { f, w, raw, ...lib_norm(raw) };
   }); // 重みの大きい順
   let score = 0;
   const found = [];
@@ -198,7 +198,7 @@ function lib_match(it, tokens) {
     }
     if (!hit) return null;
     score += hit.w;
-    found.push({ f: hit.fd.f, label: hit.fd.label, text: hit.fd.raw, s: hit.fd.pos[hit.s], e: hit.fd.pos[hit.e] });
+    found.push({ f: hit.fd.f, text: hit.fd.raw, s: hit.fd.pos[hit.s], e: hit.fd.pos[hit.e] });
   }
   return { score, found };
 }
@@ -268,10 +268,20 @@ function lib_found_elsewhere(it) {
   return (it.match?.found || []).filter((h) => h.f !== "title" || h.s >= n);
 }
 
-/// 当たった所の前後を抜き出し、当たった文字に色を付ける
-function lib_excerpt(h) {
-  const a = Math.max(0, h.s - 16), b = Math.min(h.text.length, h.e + 16);
-  return el("span", {}, a > 0 ? "…" : "", lib_highlight(h.text, [[h.s, h.e]], a, b), b < h.text.length ? "…" : "");
+/// 表紙に出ている場所の中で、当たった範囲（フォルダ・URL とファイル名。出していない拡張子は、場所の末尾にあるもの）
+function lib_place_marks(it) {
+  const text = it.shownLocation;
+  const at = { place: text.indexOf(it.place), file: text.lastIndexOf(it.file) };
+  return lib_found_elsewhere(it).map((h) => {
+    const word = h.text.slice(h.s, h.e);
+    const s = h.f === "title" ? text.toLowerCase().lastIndexOf(word.toLowerCase()) : h.f in at && at[h.f] >= 0 ? at[h.f] + h.s : -1;
+    return [s, s + word.length];
+  }).filter(([s]) => s >= 0).sort((a, b) => a[0] - b[0]);
+}
+
+/// 項目 f の文字の from 文字目からの部分（つながっているタスクなら 1 件の名前）の中で、当たった範囲
+function lib_field_marks(it, f, from = 0) {
+  return (it.match?.found || []).filter((h) => h.f === f).map((h) => [Math.max(0, h.s - from), h.e - from]).sort((a, b) => a[0] - b[0]);
 }
 
 /// text の start から end までを、marks（重ならない範囲。小さい順）の文字に色を付けて返す
@@ -476,7 +486,12 @@ function open_book_task(t) {
 }
 
 function lib_task_links(it) {
-  return it.tasks.map((t, i) => [i ? "、" : "", el("a", { href: "#", class: "lib_task", onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); open_book_task(t); } }, t.title)]).flat();
+  let from = 0; // 探すときは、名前を空白でつないだ文字にしている（lib_field_text）
+  return it.tasks.flatMap((t, i) => {
+    const marks = lib_field_marks(it, "tasks", from);
+    from += t.title.length + 1;
+    return [i ? "、" : "", el("a", { href: "#", class: "lib_task", onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); open_book_task(t); } }, lib_highlight(t.title, marks))];
+  });
 }
 
 /// 置き場を動かすボタン：出している本は「書庫へ」、書庫の本は「本棚へ戻す」と「消す」。他の人の本にはない
@@ -514,7 +529,7 @@ function draw_shelves(groups, tokens) {
         const spine = el("div", {
           class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
           style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
-          title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n${h.label}で見つけた：${h.text.slice(h.s, h.e)}`).join("")}`,
+          title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}`,
           onclick: (ev) => show_book_cover(it, ev.currentTarget),
         }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
         el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))), el("span", { class: "lib_spine_label" }, lib_label(it)));
@@ -579,8 +594,8 @@ function show_book_cover(it, spine) {
   };
   closeCover = close;
   const memo = it.own
-    ? el("textarea", { class: "lib_cover_memo", rows: 4, placeholder: "メモ（この本について）", onchange: (ev) => save_book(it, { memo: ev.target.value }) }, it.memo)
-    : it.memo ? el("pre", { class: "lib_cover_memo_text" }, it.memo) : "";
+    ? el("textarea", { class: "lib_cover_memo" + (lib_field_marks(it, "memo").length ? " found" : ""), rows: 4, placeholder: "メモ（この本について）", onchange: (ev) => save_book(it, { memo: ev.target.value }) }, it.memo)
+    : it.memo ? el("pre", { class: "lib_cover_memo_text" }, lib_highlight(it.memo, lib_field_marks(it, "memo"))) : "";
   const cover = el("div", { class: "lib_cover" },
     el("button", {
       type: "button", style: lib_tone(it), class: "lib_cover_face" + lib_cloth(it) + (it.openable ? "" : " unreachable"),
@@ -603,9 +618,8 @@ function show_book_cover(it, spine) {
           onkeydown: (ev) => { if (ev.key === "Enter" && !ev.isComposing) ev.target.blur(); },
         })
         : el("div", { class: "lib_cover_name_text" }, it.title),
-      el("div", { class: "lib_cover_place" }, it.shownLocation),
-      ...lib_found_elsewhere(it).map((h) => el("div", { class: "lib_cover_found" }, `${h.label}で見つけた：`, lib_excerpt(h))),
-      el("div", {}, `${LIB_KIND[it.kind].label} ・ ${it.own ? "自分の本" : `${it.owner}の本`}`),
+      el("div", { class: "lib_cover_place" }, lib_highlight(it.shownLocation, lib_place_marks(it))),
+      el("div", {}, `${LIB_KIND[it.kind].label} ・ `, lib_highlight(it.owner, lib_field_marks(it, "owner")), "の本"),
       it.own ? "" : el("div", { class: "lib_cover_note" },
         el("strong", {}, "編集できません（読み取り専用）"),
         el("div", {}, `${it.owner}のデータベースを読み込んで見せている本です。相手のデータを書き換えないよう、名前・メモの変更や書庫へ移すことはできません。`),
