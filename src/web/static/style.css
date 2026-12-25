@@ -34,6 +34,13 @@
   --danger: #cf222e;
   --today: #0a8fb8;
   --drop: #2f6fde;
+  /* 図書館の本棚だけの色（ほかの画面では使わない）。布の色は種類ごとに .lib_cloth */
+  --lib_wood: #6b5240; /* 棚板・枠 */
+  --lib_back: #f3efe8; /* 棚の奥 */
+  --lib_ink: #f1e9d8; /* 本の文字・ラベルの紙 */
+  --lib_gold: #c2a566; /* 本の金の線 */
+  --lib_found: #f5d565; /* 探した言葉に当たった所 */
+  --lib_serif: "Yu Mincho", "YuMincho", "BIZ UDPMincho", "Hiragino Mincho ProN", "Noto Serif CJK JP", serif;
 }
 
 * { box-sizing: border-box; }
@@ -1815,9 +1822,9 @@ body.dep_linking .progress_knob { display: none; }
 .lib_group .section_title { margin: 8px 0 6px; padding: 0; }
 .lib_group .count { color: var(--muted); font-weight: normal; font-size: 12px; margin-left: 4px; }
 /* 探した言葉に当たった文字と、名前のほかで見つけた場所の札 */
-.lib_mark { background: var(--accent); color: #fff; border-radius: 2px; }
-.lib_spine_why { position: absolute; top: 6px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.lib_spine_why span { width: 32px; text-align: center; font-size: 10px; line-height: 16px; background: var(--accent); color: #fff; border-radius: 2px; }
+.lib_mark { background: var(--lib_found); color: var(--ink); border-radius: 2px; }
+.lib_spine_why { position: absolute; top: 12px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.lib_spine_why span { width: 32px; text-align: center; font-size: 10px; line-height: 16px; background: var(--lib_found); color: var(--ink); border-radius: 2px; }
 .lib_cover_found { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .unreachable { color: var(--muted) !important; cursor: not-allowed; text-decoration: none !important; }
 a.link_title.local::before { content: "📄 "; }
@@ -1830,19 +1837,32 @@ a.link_title.local::before { content: "📄 "; }
 .lib_task:hover { color: var(--accent); text-decoration: underline; }
 
 /* 本棚の表示：背表紙（色はタグと同じ色相の仕組み） */
-.lib_shelf { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 3px 4px; padding: 12px 12px 0; background: var(--panel); border: 1px solid var(--frame); border-bottom: 8px solid var(--bar_done); border-radius: 6px 6px 2px 2px; perspective: 900px; }
+.lib_shelf { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 2px; padding: 12px 12px 0; border: 1px solid var(--lib_wood);
+  /* 何段に折り返しても、段ごとに棚板が付く（一番下は枠の線） */
+  background: repeating-linear-gradient(to bottom, transparent 0 var(--shelf, 280px), var(--lib_wood) var(--shelf, 280px) calc(var(--shelf, 280px) + 8px)) 0 12px no-repeat var(--lib_back); border-bottom: 8px solid var(--lib_wood); border-radius: 4px 4px 2px 2px; perspective: 900px; }
 .lib_slot { display: flex; align-items: flex-end; height: var(--shelf, 280px); }
 .lib_spine {
-  position: relative; width: 34px; padding: calc(10px + var(--why, 0) * 18px) 0 26px; cursor: pointer;
+  position: relative; width: 34px; padding: calc(15px + var(--why, 0) * 18px) 0 38px; cursor: pointer;
   height: min(calc(var(--shelf, 280px) - 8px), max(calc(var(--shelf, 280px) * 0.5 + var(--jit)), var(--need)));
-  background: hsl(var(--tag_h) var(--tag_s) var(--tag_bg_l)); color: hsl(var(--tag_h) var(--tag_s) var(--tag_fg_l));
-  border: 1px solid hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 22%)); border-radius: 3px 3px 1px 1px;
-  box-shadow: inset 3px 0 0 hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 8%)), inset -2px 0 0 hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 12%));
-  transition: transform .25s cubic-bezier(.2,.8,.2,1), opacity .25s, filter .25s;
+  border-radius: 3px 3px 1px 1px; transition: transform .25s cubic-bezier(.2,.8,.2,1), opacity .25s, filter .25s;
 }
+/* 布張りの本：落ち着いた布の色（種類ごと）に、背の丸みの陰を重ねる。--tone は本ごとの明るさの差 */
+.lib_cloth { --cloth: 30 8%; --cloth_l: 36%; background-color: hsl(var(--cloth) calc(var(--cloth_l) + var(--tone, 0%))); color: var(--lib_ink); }
+.lib_cloth.k_web { --cloth: 216 10%; --cloth_l: 27%; }
+.lib_cloth.k_excel { --cloth: 152 26%; --cloth_l: 25%; }
+.lib_cloth.k_word { --cloth: 216 36%; --cloth_l: 29%; }
+.lib_cloth.k_powerpoint { --cloth: 20 40%; --cloth_l: 32%; }
+.lib_cloth.k_pdf { --cloth: 354 38%; --cloth_l: 28%; }
+.lib_cloth.k_folder { --cloth: 40 30%; --cloth_l: 35%; }
+.lib_spine { background-image: linear-gradient(to right, rgba(0,0,0,.32), rgba(255,255,255,.1) 28%, rgba(255,255,255,0) 60%, rgba(0,0,0,.34)); }
+/* 金の線：上に 1 組、ラベルの上に 1 組 */
+.lib_spine::before, .lib_spine::after { content: ""; position: absolute; left: 0; right: 0; height: 4px; border: solid var(--lib_gold); border-width: 1px 0; opacity: .75; }
+.lib_spine::before { top: 5px; }
+.lib_spine::after { bottom: 29px; }
+.lib_swatch { display: inline-block; width: 9px; height: 12px; margin-right: 5px; border-radius: 1px; vertical-align: -1px; }
 .lib_spine:hover { transform: translateY(-8px); }
-.lib_spine_title { display: flex; height: 100%; writing-mode: vertical-rl; font-size: 12px; font-weight: 600; line-height: 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 auto; }
-.lib_spine_icon { position: absolute; bottom: 4px; left: 0; right: 0; text-align: center; font-size: 13px; }
+.lib_spine_title { display: flex; height: 100%; writing-mode: vertical-rl; font-family: var(--lib_serif); font-size: 12.5px; font-weight: 600; line-height: 34px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 auto; }
+.lib_spine_label { position: absolute; bottom: 7px; left: 1px; right: 1px; height: 17px; line-height: 17px; text-align: center; white-space: nowrap; font-size: 9px; letter-spacing: -.4px; font-weight: 600; background: var(--lib_ink); color: var(--ink); border-radius: 1px; }
 .lib_spine.unreachable { filter: grayscale(1); opacity: .55; }
 /* 棚の上の縁と下の板：つかんで上下に引っ張ると、棚の高さが変わる */
 .lib_shelf_grip { position: absolute; left: 0; right: 0; height: 10px; cursor: ns-resize; z-index: 2; }
@@ -1859,16 +1879,18 @@ body.lib_resizing .lib_spine { transition: none; }
 .lib_cover_back { position: fixed; inset: 0; background: rgba(0, 0, 0, .28); display: flex; align-items: center; justify-content: center; z-index: 50; }
 .lib_cover { display: flex; gap: 20px; padding: 20px; background: var(--panel); border-radius: 10px; box-shadow: 0 18px 48px rgba(0, 0, 0, .3); max-width: 720px; width: 70vw; transform-origin: center; }
 .lib_cover_face {
-  flex: none; width: 210px; height: 290px; display: flex; flex-direction: column; justify-content: space-between; padding: 20px 16px 14px; cursor: pointer; text-align: left; font: inherit;
-  background: hsl(var(--tag_h) var(--tag_s) var(--tag_bg_l)); color: hsl(var(--tag_h) var(--tag_s) var(--tag_fg_l));
-  border: 1px solid hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 22%)); border-left: 10px solid hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 14%)); border-radius: 3px 8px 8px 3px;
+  flex: none; width: 210px; height: 290px; display: flex; flex-direction: column; justify-content: space-between; padding: 34px 24px 24px 28px; cursor: pointer; text-align: left; font: inherit;
+  position: relative; border: 0; border-radius: 2px 6px 6px 2px;
+  background-image: linear-gradient(to right, rgba(0,0,0,.34) 0, rgba(0,0,0,.12) 12px, rgba(255,255,255,.14) 14px, rgba(255,255,255,0) 20px);
   box-shadow: 0 6px 16px rgba(0, 0, 0, .16); transition: transform .15s;
 }
+.lib_cover_face::before { content: ""; position: absolute; inset: 14px 12px 14px 24px; border: 3px double var(--lib_gold); opacity: .75; }
 .lib_cover_face:hover:not(.unreachable) { transform: translateY(-3px); }
 .lib_cover_face.unreachable { filter: grayscale(1); opacity: .7; }
-.lib_cover_icon { font-size: 34px; }
-.lib_cover_title { font-size: 18px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.lib_cover_title { padding: 0 6px 0 8px; font-family: var(--lib_serif); font-size: 18px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.lib_cover_foot { display: flex; justify-content: space-between; align-items: center; padding: 0 6px 0 8px; }
 .lib_cover_open { font-size: 11px; opacity: .8; }
+.lib_cover_label { padding: 2px 8px; font-size: 11px; font-weight: 600; background: var(--lib_ink); color: var(--ink); border-radius: 1px; }
 .lib_cover_info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
 .lib_cover_name { font: inherit; font-size: 16px; font-weight: 700; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
 .lib_cover_name:focus { border-color: var(--accent); outline: none; }

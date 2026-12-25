@@ -7,16 +7,17 @@
 // タスクとは別物：タスクに関連資料を足すとここにも入るだけで、ここで何をしてもタスクには影響しない。
 // 外した本は書庫（ふだんは出さない置き場）へ移り、書庫から消したときだけ本当に消える。
 
+// [種類, 名前, 背表紙の下のラベル]。布の色は種類ごと（style.css の .lib_cloth）
 const LIB_KINDS = [
-  ["web", "Web", "🌐"],
-  ["excel", "Excel", "📊"],
-  ["word", "Word", "📝"],
-  ["powerpoint", "PowerPoint", "📽️"],
-  ["pdf", "PDF", "📕"],
-  ["folder", "フォルダ", "📁"],
-  ["file", "ファイル", "📄"],
+  ["web", "Web", "Web"],
+  ["excel", "Excel", "Excel"],
+  ["word", "Word", "Word"],
+  ["powerpoint", "PowerPoint", "PPT"],
+  ["pdf", "PDF", "PDF"],
+  ["folder", "フォルダ", "フォルダ"],
+  ["file", "ファイル", "ファイル"],
 ];
-const LIB_KIND = Object.fromEntries(LIB_KINDS.map(([k, label, icon]) => [k, { label, icon }]));
+const LIB_KIND = Object.fromEntries(LIB_KINDS.map(([k, label, tag]) => [k, { label, tag }]));
 const LIB_ARRANGE = { person: "人ごと", kind: "種類ごと", all: "すべて" };
 // 探しているときの出し方と、打ち間違いも探すか
 const LIB_FOUND = { only: "それだけ並べる", pop: "棚のまま目立たせる" };
@@ -389,8 +390,8 @@ function draw_library_bar() {
     type: "button", class: "chip" + (set.has(key) ? " active" : ""), disabled: n === 0 && !set.has(key),
     title: n === 0 ? "今の条件では 0 冊" : "", onclick: () => toggle(set, key, store),
   }, label, el("span", { class: "lib_chip_n" }, String(n)));
-  $("lib_kinds").replaceChildren(...LIB_KINDS.map(([k, label, icon]) =>
-    chip(lib.kinds, k, "library_kinds", `${icon} ${label}`, here.filter((it) => it.kind === k && lib_passes(it, "kind")).length)));
+  $("lib_kinds").replaceChildren(...LIB_KINDS.map(([k, label]) =>
+    chip(lib.kinds, k, "library_kinds", el("span", { class: "lib_kind" }, el("span", { class: `lib_swatch lib_cloth k_${k}` }), label), here.filter((it) => it.kind === k && lib_passes(it, "kind")).length)));
   const owners = [["self", "自分"], ...people.list.filter((p) => p.ok).map((p) => [p.path, p.name])];
   $("lib_owners").replaceChildren(...owners.map(([k, label]) =>
     chip(lib.owners, k, "library_owners", label, here.filter((it) => it.ownerKey === k && lib_passes(it, "owner")).length)));
@@ -441,8 +442,17 @@ function draw_library() {
   body.replaceChildren(...draw_shelves(groups, tokens));
 }
 
-function lib_icon(it) {
-  return it.openable ? LIB_KIND[it.kind].icon : "🔒";
+/// 背表紙・表紙の下のラベル（図書館の本の請求記号のラベルに見立てて、種類を書く）
+function lib_label(it) {
+  return it.openable ? LIB_KIND[it.kind].tag : "🔒";
+}
+
+/// 布の色のクラス（種類ごと）と、本ごとの明るさの差（同じ色の本が並んでも、のっぺりしないように少しだけ）
+function lib_cloth(it) {
+  return ` lib_cloth k_${it.kind}`;
+}
+function lib_tone(it) {
+  return `--tone:${Math.abs(hash_text(it.key)) % 9 - 4}%`;
 }
 
 /// 本を開く（URL はふだんのブラウザ、ファイルの場所は Windows）
@@ -487,9 +497,9 @@ function lib_actions(it, before = () => {}) {
 /// 棚の高さ（--shelf）は引っ張っている間も変わるので、高さは CSS の min・max で決める（描き直さずに追いつく）
 function lib_spine_style(it, why) {
   const text = lib_shown_title(it);
-  // 縦書きの 1 文字の高さ（12px の字。英数字は全角の 6 割ほど）
+  // 縦書きの 1 文字の高さ（12.5px の明朝。英数字は全角の 6 割ほど）
   const len = [...text].reduce((n, ch) => n + (/[\x20-\x7e]/.test(ch) ? 0.62 : 1), 0);
-  const need = Math.ceil(len * 12.5) + 10 + 26 + 6 + why * 18; // 上の余白・下のアイコン・ゆとり・見つけた場所の札
+  const need = Math.ceil(len * 13.2) + 15 + 38 + 6 + why * 18; // 上の余白・下のラベル・ゆとり・見つけた場所の札
   return `--why:${why}; --need:${need}px; --jit:${Math.abs(hash_text(it.key)) % 36}px`;
 }
 
@@ -502,12 +512,12 @@ function draw_shelves(groups, tokens) {
         const elsewhere = lib_found_elsewhere(it);
         const why = [...new Set(elsewhere.map((h) => LIB_WHY[h.f]))];
         const spine = el("div", {
-          class: "lib_spine" + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
-          style: `${tag_style(it.title)}; ${lib_spine_style(it, why.length)}`,
+          class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
+          style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
           title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n${h.label}で見つけた：${h.text.slice(h.s, h.e)}`).join("")}`,
           onclick: (ev) => show_book_cover(it, ev.currentTarget),
         }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
-        el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))), el("span", { class: "lib_spine_icon" }, lib_icon(it)));
+        el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))), el("span", { class: "lib_spine_label" }, lib_label(it)));
         return el("div", { class: "lib_slot" }, spine);
       }),
       el("div", { class: "lib_shelf_grip top", title: "上下に引っ張ると棚の高さが変わる（全部の棚）", onpointerdown: (ev) => drag_shelf(ev, -1) }),
@@ -571,15 +581,16 @@ function show_book_cover(it, spine) {
   const memo = it.own
     ? el("textarea", { class: "lib_cover_memo", rows: 4, placeholder: "メモ（この本について）", onchange: (ev) => save_book(it, { memo: ev.target.value }) }, it.memo)
     : it.memo ? el("pre", { class: "lib_cover_memo_text" }, it.memo) : "";
-  const cover = el("div", { class: "lib_cover", style: tag_style(it.title) },
+  const cover = el("div", { class: "lib_cover" },
     el("button", {
-      type: "button", class: "lib_cover_face" + (it.openable ? "" : " unreachable"),
+      type: "button", style: lib_tone(it), class: "lib_cover_face" + lib_cloth(it) + (it.openable ? "" : " unreachable"),
       title: it.openable ? "押すと開く" : `${it.owner}の PC のファイルなので開けません`,
       onclick: () => { open_book(it); if (it.openable) close(); },
     },
-      el("span", { class: "lib_cover_icon" }, lib_icon(it)),
       el("span", { class: "lib_cover_title" }, lib_highlight(lib_shown_title(it), lib_title_marks(it, lib_tokens($("lib_q").value)))),
-      el("span", { class: "lib_cover_open" }, it.openable ? "押すと開く" : "開けません")),
+      el("span", { class: "lib_cover_foot" },
+        el("span", { class: "lib_cover_open" }, it.openable ? "押すと開く" : "開けません"),
+        el("span", { class: "lib_cover_label" }, lib_label(it)))),
     el("div", { class: "lib_cover_info" },
       it.own
         ? el("input", {
