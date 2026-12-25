@@ -1800,8 +1800,6 @@ body.dep_linking .progress_knob { display: none; }
 .lib_field:focus-within .lib_field_label { border-right-color: var(--accent); }
 .lib_field input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 14px; padding: 9px 12px; color: var(--text); }
 .lib_field .small_button { align-self: center; margin-right: 6px; }
-.lib_fuzzy:not(.active) { color: var(--muted); }
-.lib_fuzzy.active { background: var(--accent_soft); border-color: var(--accent); color: var(--accent); }
 .lib_search { flex: 3; }
 .lib_adder { flex: 2; }
 .lib_bar { display: flex; align-items: center; gap: 10px; padding: 12px 16px 8px; flex-wrap: wrap; }
@@ -1816,7 +1814,11 @@ body.dep_linking .progress_knob { display: none; }
 .lib_group { margin-bottom: 16px; content-visibility: auto; contain-intrinsic-size: auto 300px; }
 .lib_group .section_title { margin: 8px 0 6px; padding: 0; }
 .lib_group .count { color: var(--muted); font-weight: normal; font-size: 12px; margin-left: 4px; }
-.lib_body mark { background: var(--accent_soft); color: inherit; border-radius: 2px; box-shadow: 0 0 0 1px var(--accent_soft); }
+/* 探した言葉に当たった文字と、名前のほかで見つけた場所の札 */
+.lib_mark { background: var(--accent); color: #fff; border-radius: 2px; }
+.lib_spine_why { position: absolute; top: 6px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.lib_spine_why span { width: 32px; text-align: center; font-size: 10px; line-height: 16px; background: var(--accent); color: #fff; border-radius: 2px; }
+.lib_cover_found { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .unreachable { color: var(--muted) !important; cursor: not-allowed; text-decoration: none !important; }
 a.link_title.local::before { content: "📄 "; }
 
@@ -1831,7 +1833,7 @@ a.link_title.local::before { content: "📄 "; }
 .lib_shelf { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 3px 4px; padding: 12px 12px 0; background: var(--panel); border: 1px solid var(--frame); border-bottom: 8px solid var(--bar_done); border-radius: 6px 6px 2px 2px; perspective: 900px; }
 .lib_slot { display: flex; align-items: flex-end; height: var(--shelf, 280px); }
 .lib_spine {
-  position: relative; width: 34px; padding: 10px 0 26px; cursor: pointer;
+  position: relative; width: 34px; padding: calc(10px + var(--why, 0) * 18px) 0 26px; cursor: pointer;
   height: min(calc(var(--shelf, 280px) - 8px), max(calc(var(--shelf, 280px) * 0.5 + var(--jit)), var(--need)));
   background: hsl(var(--tag_h) var(--tag_s) var(--tag_bg_l)); color: hsl(var(--tag_h) var(--tag_s) var(--tag_fg_l));
   border: 1px solid hsl(var(--tag_h) var(--tag_s) calc(var(--tag_bg_l) - 22%)); border-radius: 3px 3px 1px 1px;
@@ -1852,7 +1854,6 @@ body.lib_resizing .lib_spine { transition: none; }
 .lib_shelf.searching .lib_spine:not(.hit) { opacity: .2; filter: grayscale(.8); }
 .lib_shelf.searching .lib_spine.hit { transform: translateY(-14px) scale(1.06); box-shadow: 0 10px 18px rgba(0, 0, 0, .18); z-index: 1; }
 .lib_shelf.searching .lib_spine.hit.unreachable { opacity: .7; }
-.lib_spine.selected { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* 抜き出した本の表紙 */
 .lib_cover_back { position: fixed; inset: 0; background: rgba(0, 0, 0, .28); display: flex; align-items: center; justify-content: center; z-index: 50; }

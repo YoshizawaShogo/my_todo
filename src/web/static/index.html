@@ -359,7 +359,6 @@
             <label class="lib_field lib_search">
               <span class="lib_field_label">🔍 探す</span>
               <input id="lib_q" type="search" placeholder="名前・ファイル名・場所・持ち主・メモ・タスク名から（空白で区切ると全部を含むもの）　/ キーでここへ" autocomplete="off">
-              <button type="button" class="small_button lib_fuzzy" id="lib_fuzzy">あいまい</button>
             </label>
             <label class="lib_field lib_adder">
               <span class="lib_field_label">＋ 登録</span>
@@ -376,6 +375,8 @@
             <span class="lib_switches">
               <span class="lib_switch_label">まとめ方</span><span class="scale_switch" id="lib_arrange"></span>
               <span class="lib_switch_label">並び順</span><span class="scale_switch" id="lib_order"></span>
+              <span class="lib_switch_label" title="探しているときの出し方">見つけた本</span><span class="scale_switch" id="lib_found"></span>
+              <span class="lib_switch_label" title="そのままでは見つからない語を、1〜2 文字の打ち間違いを許して探す">あいまい検索</span><span class="scale_switch" id="lib_fuzzy"></span>
             </span>
           </div>
           <div id="lib_body" class="lib_body"></div>

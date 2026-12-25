@@ -195,7 +195,9 @@ mod win {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow;
-    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, EnumWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow,
         GetWindowTextLengthW, GetWindowThreadProcessId, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
@@ -482,7 +484,9 @@ mod win {
         // 開き終わるまで待つ（NOASYNC）ので、すぐ下で COM を閉じてよい
         let mut info = SHELLEXECUTEINFOW {
             cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC,
+            // Windows のエラーの窓は出さない（NO_UI）。裏で動いているこのアプリから出ると画面の後ろに回るので、
+            // 失敗は呼んだ側に返して my_todo の画面の中に出す
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
             lpFile: wide.as_ptr(),
             nShow: SW_SHOWNORMAL,
             ..Default::default()
@@ -490,27 +494,24 @@ mod win {
         // 開くアプリがシェルの拡張（COM）のこともあるので、Microsoft の説明どおり COM を準備してから開く
         // SAFETY: info は上で作った正しい大きさの構造体で、wide は呼んでいる間生きている。
         // COM は準備できたとき（0 以上）だけ閉じる
-        let r = unsafe {
+        let error = unsafe {
             let hr = CoInitializeEx(
                 std::ptr::null(),
                 (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
             );
-            let ok = ShellExecuteExW(&mut info) != 0;
+            // エラーの番号は、COM を閉じると変わることがあるので先に取る
+            let error = if ShellExecuteExW(&mut info) != 0 {
+                None
+            } else {
+                Some(GetLastError())
+            };
             if hr >= 0 {
                 CoUninitialize();
             }
-            match (ok, info.hInstApp as isize, GetLastError()) {
-                (true, _, _) => 33,
-                // 「どのアプリで開きますか」を閉じた：やめただけなので知らせない
-                (false, _, 1223) => 33,
-                (false, code @ 1..=32, _) => code,
-                // 番号が入っていなければ、Windows のエラーの番号から（1155：開くアプリが決まっていない）
-                (false, _, 1155) => 31,
-                (false, _, err) => err as isize,
-            }
+            error
         };
-        // 32 より大きければ成功（それ以下はエラーの番号）
-        if r > 32 {
+        // 1223：「どのアプリで開きますか」などを閉じた。やめただけなので知らせない
+        let Some(code) = error.filter(|e| *e != 1223) else {
             if folder {
                 std::thread::spawn(move || {
                     // 窓が出るまで少し待つ（3 秒まで）
@@ -525,18 +526,18 @@ mod win {
                     }
                 });
             }
-            Ok(())
-        } else {
-            Err(match r {
-                2 | 3 => {
-                    "ファイルが見つかりません（場所が変わったか、つながっていないかもしれません）"
-                        .into()
-                }
-                5 => "開く権限がありません".into(),
-                31 => "このファイルを開くアプリが決まっていません".into(),
-                n => format!("開けませんでした（エラー {n}）"),
-            })
-        }
+            return Ok(());
+        };
+        Err(match code {
+            // 2・3：ファイル・フォルダがない。53・67・1203・1231 など：ネットワークの場所につながらない
+            2 | 3 | 53 | 64 | 67 | 1203 | 1231 | 1232 => {
+                "ファイルが見つかりません（場所が変わったか、つながっていないかもしれません）"
+                    .into()
+            }
+            5 => "開く権限がありません".into(),
+            1155 => "このファイルを開くアプリが決まっていません".into(),
+            n => format!("開けませんでした（エラー {n}）"),
+        })
     }
 
     pub fn message_box(msg: &str) {
