@@ -1879,7 +1879,6 @@ a.link_title.local::before { content: "📄 "; }
 body.lib_resizing, body.lib_resizing * { cursor: ns-resize !important; user-select: none; }
 body.lib_resizing .lib_spine { transition: none; }
 .lib_shelf.searching .lib_spine:not(.hit) { opacity: .2; filter: grayscale(.8); }
-.lib_shelf.searching .lib_spine.hit { transform: translateY(-14px) scale(1.06); box-shadow: 0 10px 18px rgba(0, 0, 0, .18); z-index: 1; }
 .lib_shelf.searching .lib_spine.hit.unreachable { opacity: .7; }
 
 /* 抜き出した本の表紙 */

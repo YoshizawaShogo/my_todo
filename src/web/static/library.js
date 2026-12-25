@@ -57,7 +57,7 @@ const lib = {
   kinds: new Set(load_json("library_kinds", [])), // 空ならすべて
   owners: new Set(load_json("library_owners", [])), // 持ち主のキー（"self" か相手の場所）。空ならすべて
   extras: new Set(load_json("library_extras", []).filter((k) => LIB_EXTRAS.some(([x]) => x === k))),
-  hitsOnly: load_json("library_hits_only", true), // 探しているとき、当たった本だけを並べるか（切ると、棚の並びのまま当たった本を手前に出す）
+  hitsOnly: load_json("library_hits_only", true), // 探しているとき、当たった本だけを並べるか（切ると、棚の並びのまま、当たらなかった本を薄くする）
   fuzzy: load_json("library_fuzzy", true), // 打ち間違いも探すか（そのままでは見つからない語だけ、近い文字列を探す）
   place: "open", // どの置き場を見ているか（開き直したら本棚から）
   // 開けない本（他の人の PC の中のファイル）も出すか。ふだんは出さない
@@ -550,7 +550,7 @@ function lib_actions(it, before = () => {}) {
   ];
 }
 
-// 本棚の表示：まとまりごとの棚に背表紙を並べる。検索中は当たった本だけを並べる（切ると、棚の並びのまま手前に出す）
+// 本棚の表示：まとまりごとの棚に背表紙を並べる。検索中は当たった本だけを並べる（切ると、棚の並びのまま、当たらなかった本を薄くする）
 /// 背表紙の高さ：名前が収まる高さ（棚の高さまで）。短い名前は少しずつ高さを変えて、本棚らしく見せる。
 /// 棚の高さ（--shelf）は引っ張っている間も変わるので、高さは CSS の min・max で決める（描き直さずに追いつく）
 function lib_spine_style(it, why) {
@@ -619,7 +619,7 @@ function draw_period({ label, items }, tokens, pop) {
 }
 
 function draw_shelves(groups, tokens) {
-  const pop = tokens.length && !lib.hitsOnly; // 棚の並びのまま、当たった本を手前に出す
+  const pop = tokens.length && !lib.hitsOnly; // 棚の並びのまま、当たらなかった本を薄くする
   return groups.map((g) => {
     const periods = lib_periods(g.items, tokens);
     return el("div", { class: "lib_group" },
