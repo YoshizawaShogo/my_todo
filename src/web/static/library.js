@@ -478,11 +478,14 @@ function draw_library() {
     return;
   }
   const hint = lib_missing_hint(items, tokens);
-  if (!groups.length || (tokens.length && !groups.some((g) => g.hits))) {
-    body.replaceChildren(hint, el("p", { class: "empty_hint" }, tokens.length ? "見つかりません" : "絞り込みに合う本がありません"));
+  // 1 冊も当たらないとき：棚のまま目立たせるなら、棚は残して（全部薄くなる）知らせだけを上に出す
+  const none = tokens.length && !groups.some((g) => g.hits)
+    ? el("p", { class: "lib_hint" }, `「${$("lib_q").value.trim()}」に当たる本はありません`) : "";
+  if (!groups.length) {
+    body.replaceChildren(none || el("p", { class: "empty_hint" }, "絞り込みに合う本がありません"), hint);
     return;
   }
-  body.replaceChildren(hint, ...draw_shelves(groups, tokens));
+  body.replaceChildren(none, hint, ...draw_shelves(groups, tokens));
 }
 
 /// 背表紙・表紙の下のラベル（図書館の本の請求記号のラベルに見立てて、種類を書く）
