@@ -157,6 +157,25 @@ pub fn mark_opened(conn: &Connection, location: &str, force: bool) -> ServiceRes
              ON CONFLICT (location) DO UPDATE SET opened_at = excluded.opened_at",
             params![location, now_text()],
         )?;
+        conn.execute("DELETE FROM book_missing WHERE location = ?1", [location])?;
+    }
+    Ok(())
+}
+
+/// 場所ごとの、開こうとして見つからなかった日時。`opened` と同じく自分の画面だけに出す
+pub fn missing(conn: &Connection) -> ServiceResult<BTreeMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT location, missing_at FROM book_missing")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 開こうとして見つからなかったことを覚える（`force` は `mark_opened` と同じ）。最初に気づいた日時を残す
+pub fn mark_missing(conn: &Connection, location: &str, force: bool) -> ServiceResult<()> {
+    if force || contains(conn, location)? {
+        conn.execute(
+            "INSERT OR IGNORE INTO book_missing (location, missing_at) VALUES (?1, ?2)",
+            params![location, now_text()],
+        )?;
     }
     Ok(())
 }
@@ -242,6 +261,13 @@ mod tests {
         mark_opened(&conn, &b.location, false).unwrap();
         mark_opened(&conn, &b.location, false).unwrap();
         assert_eq!(opened(&conn).unwrap().len(), 2);
+        // 見つからなかった印は、また開けたら消える。前に開いた日は残る
+        mark_missing(&conn, &b.location, false).unwrap();
+        mark_missing(&conn, "https://example.com/unknown", false).unwrap();
+        assert_eq!(missing(&conn).unwrap().len(), 1);
+        assert_eq!(opened(&conn).unwrap().len(), 2);
+        mark_opened(&conn, &b.location, false).unwrap();
+        assert!(missing(&conn).unwrap().is_empty());
         // 元に戻すのは登録で、開いた記録は対象にならない
         undo_service::undo(&conn).unwrap();
         assert!(list(&conn).unwrap().is_empty());
@@ -284,6 +310,11 @@ mod tests {
         assert!(link_service::is_local_path(r"D:\work\a.docx"));
         assert!(link_service::is_local_path(r"\\fileserver\share\a.xlsx"));
         assert!(!link_service::is_local_path(r"\\fileserver"));
+        assert_eq!(link_service::path_root(r"C:\a\b.txt"), r"C:\");
+        assert_eq!(
+            link_service::path_root(r"\\server\share\a\b.txt"),
+            r"\\server\share\"
+        );
         assert!(!link_service::is_local_path("https://example.com"));
         assert!(link_service::is_executable_path(r"C:\x\setup.EXE"));
         assert!(link_service::is_executable_path(r"\\s\share\run.bat"));

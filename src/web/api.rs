@@ -613,12 +613,21 @@ async fn open_url(
     }
     // つながっていないサーバーの場所は待たされることがあるので、要求を受ける処理を止めない
     let target = url.clone();
-    tokio::task::spawn_blocking(move || super::open_external(&target))
+    let opened = tokio::task::spawn_blocking(move || super::open_external(&target))
         .await
-        .map_err(|e| ApiError(ServiceError::Invalid(e.to_string())))?
-        .map_err(|e| ApiError(ServiceError::Invalid(e)))?;
-    with_conn(&s, |c| library_service::mark_opened(c, &url, req.book))?;
-    Ok(StatusCode::NO_CONTENT)
+        .map_err(|e| ApiError(ServiceError::Invalid(e.to_string())))?;
+    match opened {
+        Ok(()) => {
+            with_conn(&s, |c| library_service::mark_opened(c, &url, req.book))?;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Err(e) => {
+            if matches!(e, super::OpenError::NotFound) {
+                with_conn(&s, |c| library_service::mark_missing(c, &url, req.book))?;
+            }
+            Err(ApiError(ServiceError::Invalid(e.message())))
+        }
+    }
 }
 
 /// アプリの版と開いている DB（起動済みかの確認・新しい版の検知に使う）
@@ -1425,6 +1434,7 @@ async fn get_library(State(s): State<AppState>) -> ApiResult<Library> {
         Ok(Library {
             books: library_service::list(c)?,
             opened: library_service::opened(c)?,
+            missing: library_service::missing(c)?,
         })
     })
     .map(Json)
@@ -1435,6 +1445,8 @@ struct Library {
     books: Vec<library_service::Book>,
     /// 場所 → 最後に開いた日時（他の人の本も。開いたことがなければ載らない）
     opened: std::collections::BTreeMap<String, String>,
+    /// 場所 → 開こうとして見つからなかった日時（また開けたら消える）
+    missing: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(serde::Deserialize)]

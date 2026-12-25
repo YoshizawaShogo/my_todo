@@ -206,6 +206,8 @@ mod win {
     };
     use windows_sys::core::{GUID, PCWSTR};
 
+    use crate::web::OpenError;
+
     /// 窓のないアプリなので、コマンドプロンプトから起動したときはその窓につないで文字（--help など）を出す。
     /// AI（MCP）のように標準入出力を渡されたときは、つながずにそのまま使う
     pub fn attach_parent_console() {
@@ -468,9 +470,17 @@ mod win {
         }
     }
 
+    /// 置き場（C:\ や \\サーバー\共有\）につながるか。一覧を見る権限がないだけなら、つながっている
+    fn root_reachable(path: &str) -> bool {
+        match std::fs::metadata(crate::service::link_service::path_root(path)) {
+            Ok(_) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        }
+    }
+
     /// URL・ファイルの場所を、Windows の既定のアプリ（URL なら既定のブラウザ）で開く。
     /// 文字列をそのまま渡すので、cmd のように & などで区切られることはない
-    pub fn shell_open(target: &str) -> Result<(), String> {
+    pub fn shell_open(target: &str) -> Result<(), OpenError> {
         // フォルダは、いつも動いている explorer.exe が窓を開くので、そのままだと前に出てこない（後ろに開く）。
         // 開く前の窓を覚えておき、新しく出てきたエクスプローラーの窓を前に出す
         let folder = std::path::Path::new(target).is_dir();
@@ -529,14 +539,13 @@ mod win {
             return Ok(());
         };
         Err(match code {
-            // 2・3：ファイル・フォルダがない。53・67・1203・1231 など：ネットワークの場所につながらない
-            2 | 3 | 53 | 64 | 67 | 1203 | 1231 | 1232 => {
-                "ファイルが見つかりません（場所が変わったか、つながっていないかもしれません）"
-                    .into()
-            }
-            5 => "開く権限がありません".into(),
-            1155 => "このファイルを開くアプリが決まっていません".into(),
-            n => format!("開けませんでした（エラー {n}）"),
+            // 2・3：ファイル・フォルダがない。サーバーにつながらないときもこの番号になることがあるので、置き場から確かめる
+            2 | 3 if root_reachable(target) => OpenError::NotFound,
+            // 53・67・1203・1231 など：ネットワークの場所につながらない
+            2 | 3 | 53 | 64 | 67 | 1203 | 1231 | 1232 => OpenError::NotConnected,
+            5 => OpenError::Other("開く権限がありません".into()),
+            1155 => OpenError::Other("このファイルを開くアプリが決まっていません".into()),
+            n => OpenError::Other(format!("開けませんでした（エラー {n}）")),
         })
     }
 

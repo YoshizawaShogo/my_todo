@@ -1904,9 +1904,12 @@ body.lib_resizing .lib_spine { transition: none; }
 .lib_cover_name { font: inherit; font-size: 16px; font-weight: 700; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
 .lib_cover_name:focus { border-color: var(--accent); outline: none; }
 .lib_cover_name_text { font-size: 16px; font-weight: 700; }
+.lib_cover_missing { font-size: 12px; color: var(--danger); }
 .lib_cover_opened { font-size: 12px; color: var(--muted); }
 .lib_cover_note { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; font-size: 12px; line-height: 1.6; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .lib_cover_note strong { color: var(--text); font-size: 13px; }
+/* 押したときに見つからなかった本の札 */
+.lib_spine_why .missing { background: var(--danger); color: #fff; }
 .lib_cover_row { display: flex; align-items: center; gap: 8px; }
 .lib_cover_row > :first-child { flex: 1; min-width: 0; }
 .lib_copy { flex: none; font-size: 11px; padding: 2px 8px; }

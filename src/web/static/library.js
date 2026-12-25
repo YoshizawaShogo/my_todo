@@ -35,6 +35,7 @@ const LIB_EXTRAS = [
   ["with_task", "タスクあり", (it) => it.tasks.length > 0],
   ["no_task", "タスクなし", (it) => it.tasks.length === 0],
   ["with_memo", "メモあり", (it) => !!it.memo],
+  ["missing", "見つからなかった", (it) => !!it.missing_at],
 ];
 // 検索で当たった場所の重み（大きいほど上に出す）。つながっているタスクの名前は低め
 const LIB_FIELDS = [
@@ -48,6 +49,7 @@ const LIB_FIELDS = [
 
 const lib = {
   books: null, // 自分の本（/api/library）
+  missing: {}, // 場所 → 開こうとして見つからなかった日時
   opened: {}, // 場所 → 最後に自分が開いた日時（他の人の本も）
   raw: "",
   arrange: LIB_ARRANGE[load_json("library_arrange", "person")] ? load_json("library_arrange", "person") : "person",
@@ -133,6 +135,7 @@ function lib_items() {
   for (const it of items) {
     it.kind = lib_kind(it.location);
     it.opened_at = lib.opened[it.location] || null;
+    it.missing_at = lib.missing[it.location] || null; // 開こうとして見つからなかった日時
     it.openable = it.own || !unreachable_for_others(it.location);
     Object.assign(it, lib_split(it.location));
     it.shownLocation = it.location;
@@ -374,6 +377,7 @@ function set_library(r) {
   lib.raw = raw;
   lib.books = r.books;
   lib.opened = r.opened;
+  lib.missing = r.missing;
   return true;
 }
 
@@ -477,7 +481,7 @@ function lib_tone(it) {
 }
 
 /// 本を開く（URL はふだんのブラウザ、ファイルの場所は Windows）
-/// 開けたら、最後に開いた日時をサーバーが覚えるので、読み直す
+/// 開けたら最後に開いた日時を、見つからなければその印をサーバーが覚えるので、どちらでも読み直す
 async function open_book(it) {
   if (!it.openable) {
     toast(`${it.owner}の PC のファイルなので、ここからは開けません`, "error");
@@ -486,7 +490,7 @@ async function open_book(it) {
   try {
     await api("POST", "/open_url", { url: it.location, book: true });
   } catch {
-    return; // 開けなかったことは api が知らせる
+    // 開けなかったことは api が知らせる
   }
   await refresh_library();
 }
@@ -559,15 +563,21 @@ function lib_periods(items, tokens) {
   return out;
 }
 
+/// "2026-12-26T00:09:47+09:00" → "2026/12/26 00:09"
+function lib_time(at) {
+  return `${at.slice(0, 10).replaceAll("-", "/")} ${at.slice(11, 16)}`;
+}
+
 function draw_spine(it, tokens, pop) {
   const elsewhere = lib_found_elsewhere(it);
   const why = [...new Set(elsewhere.map((h) => LIB_WHY[h.f]))];
+  const tags = why.length + (it.missing_at ? 1 : 0);
   return el("div", {
     class: "lib_spine" + lib_cloth(it) + (it.openable ? "" : " unreachable") + (pop && it.match ? " hit" : ""),
-    style: `${lib_tone(it)}; ${lib_spine_style(it, why.length)}`,
-    title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}`,
+    style: `${lib_tone(it)}; ${lib_spine_style(it, tags)}`,
+    title: `${it.title}\n${it.location}${it.own ? "" : `\n${it.owner}の本`}${elsewhere.map((h) => `\n「${h.text.slice(h.s, h.e)}」が${LIB_WHY[h.f]}に入っています`).join("")}${it.missing_at ? "\n前に押したとき、見つかりませんでした" : ""}`,
     onclick: (ev) => show_book_cover(it, ev.currentTarget),
-  }, why.length ? el("span", { class: "lib_spine_why" }, ...why.map((w) => el("span", {}, w))) : "",
+  }, tags ? el("span", { class: "lib_spine_why" }, it.missing_at ? el("span", { class: "missing" }, "不明") : "", ...why.map((w) => el("span", {}, w))) : "",
   el("span", { class: "lib_spine_title" }, lib_mid(lib_shown_title(it), lib_title_marks(it, tokens))),
   el("span", { class: "lib_spine_label" }, lib_label(it)));
 }
@@ -690,7 +700,8 @@ function show_book_cover(it, spine) {
         el("div", { class: "lib_cover_place" }, lib_highlight(it.shownLocation, lib_place_marks(it))),
         copy(where, () => it.location)),
       el("div", {}, `${LIB_KIND[it.kind].label} ・ `, lib_highlight(it.owner, lib_field_marks(it, "owner")), "の本"),
-      el("div", { class: "lib_cover_opened" }, it.opened_at ? `最後に開いた日：${it.opened_at.slice(0, 10).replaceAll("-", "/")} ${it.opened_at.slice(11, 16)}` : "まだ開いていません"),
+      it.missing_at ? el("div", { class: "lib_cover_missing" }, `見つかりませんでした（${lib_time(it.missing_at)}）。移動したか、名前が変わったかもしれません。また開けたら、この印は消えます。`) : "",
+      el("div", { class: "lib_cover_opened" }, it.opened_at ? `最後に開いた日：${lib_time(it.opened_at)}` : "まだ開いていません"),
       it.own ? "" : el("div", { class: "lib_cover_note" },
         el("strong", {}, "編集できません（読み取り専用）"),
         el("div", {}, `${it.owner}のデータベースを読み込んで見せている本です。相手のデータを書き換えないよう、名前・メモの変更や書庫へ移すことはできません。`),

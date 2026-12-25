@@ -43,6 +43,19 @@ pub fn is_local_path(s: &str) -> bool {
     drive || unc
 }
 
+/// ファイルの場所の一番上：C:\ のようなドライブか、\\サーバー\共有\。
+/// ファイルがないのか、そもそもつながっていないのかを見分けるのに使う
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn path_root(path: &str) -> String {
+    match path.strip_prefix("\\\\") {
+        Some(rest) => {
+            let top: Vec<&str> = rest.split('\\').filter(|p| !p.is_empty()).take(2).collect();
+            format!("\\\\{}\\", top.join("\\"))
+        }
+        None => path.chars().take(3).collect(),
+    }
+}
+
 /// 開くと危ないファイル（プログラム・スクリプト・ショートカット）か。資料として開くのは断る
 pub fn is_executable_path(s: &str) -> bool {
     const RISKY: &[&str] = &[

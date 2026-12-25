@@ -420,10 +420,35 @@ fn reg_value(key: &str, name: Option<&str>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// 資料・リンクを開けなかったわけ
+#[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum OpenError {
+    /// 置き場にはつながるのに、そのファイル・フォルダがない（移動・改名・削除）
+    NotFound,
+    /// サーバーやドライブにつながらない（ファイルがないとは限らない）
+    NotConnected,
+    Other(String),
+}
+
+impl OpenError {
+    pub fn message(self) -> String {
+        match self {
+            Self::NotFound => {
+                "ファイルが見つかりません（移動したか、名前が変わったかもしれません）".into()
+            }
+            Self::NotConnected => {
+                "置き場につながりません（ネットワークや VPN を確かめてください）".into()
+            }
+            Self::Other(m) => m,
+        }
+    }
+}
+
 /// 画面の中のリンク（関連資料・Jira など）を、ふだんの既定のブラウザで開く。ファイルの場所なら、Windows がそのファイルを開く。
 /// my_todo 専用の窓のプロファイルにはログインの情報がないので、そこでは開かない。
 /// `url` は呼ぶ側で整えた URL かファイルの場所（normalize_url を通したもの）
-pub fn open_external(url: &str) -> Result<(), String> {
+pub fn open_external(url: &str) -> Result<(), OpenError> {
     #[cfg(windows)]
     {
         crate::win::shell_open(url)
@@ -435,7 +460,9 @@ pub fn open_external(url: &str) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         let can = !crate::service::link_service::is_local_path(url);
         if !can {
-            return Err("この環境では Windows のファイルの場所は開けません".into());
+            return Err(OpenError::Other(
+                "この環境では Windows のファイルの場所は開けません".into(),
+            ));
         }
         let mut cmd = external_command(url);
         std::thread::spawn(move || {
