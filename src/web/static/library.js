@@ -7,7 +7,7 @@
 // タスクとは別物：タスクに関連資料を足すとここにも入るだけで、ここで何をしてもタスクには影響しない。
 // 外した本は書庫（ふだんは出さない置き場）へ移り、書庫から消したときだけ本当に消える。
 
-// [種類, 名前, 背表紙の下のラベル]。布の色は種類ごと（style.css の .lib_cloth）
+// [種類, 名前, 背表紙の下のラベル]。帯の色は種類ごと（style.css の .lib_cloth）
 const LIB_KINDS = [
   ["web", "Web", "Web"],
   ["excel", "Excel", "Excel"],
@@ -447,7 +447,7 @@ function lib_label(it) {
   return it.openable ? LIB_KIND[it.kind].tag : "🔒";
 }
 
-/// 布の色のクラス（種類ごと）と、本ごとの明るさの差（同じ色の本が並んでも、のっぺりしないように少しだけ）
+/// 帯の色のクラス（種類ごと）と、本ごとの明るさの差（紙の色の本が並んでも、のっぺりしないように少しだけ）
 function lib_cloth(it) {
   return ` lib_cloth k_${it.kind}`;
 }
@@ -497,9 +497,9 @@ function lib_actions(it, before = () => {}) {
 /// 棚の高さ（--shelf）は引っ張っている間も変わるので、高さは CSS の min・max で決める（描き直さずに追いつく）
 function lib_spine_style(it, why) {
   const text = lib_shown_title(it);
-  // 縦書きの 1 文字の高さ（12.5px の明朝。英数字は全角の 6 割ほど）
+  // 縦書きの 1 文字の高さ（12.5px の字。英数字は全角の 6 割ほど）
   const len = [...text].reduce((n, ch) => n + (/[\x20-\x7e]/.test(ch) ? 0.62 : 1), 0);
-  const need = Math.ceil(len * 13.2) + 15 + 38 + 6 + why * 18; // 上の余白・下のラベル・ゆとり・見つけた場所の札
+  const need = Math.ceil(len * 13.2) + 20 + 38 + 6 + why * 18; // 上の余白・下のラベル・ゆとり・見つけた場所の札
   return `--why:${why}; --need:${need}px; --jit:${Math.abs(hash_text(it.key)) % 36}px`;
 }
 
