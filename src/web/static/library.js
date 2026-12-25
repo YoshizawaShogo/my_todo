@@ -3,7 +3,7 @@
 // 自分の本（データベースの book）と、読み込んだ他の人の本（相手の図書館と関連資料）をまとめて並べる。他の人の本は読むだけ。
 // 入れ子もタグも持たず、名前・ファイル名・フォルダ・URL・持ち主・メモ・つながっているタスクの名前で探す。
 // 見た目は本棚だけ（背表紙が並び、押すと表紙が出る）。まとめ方は人ごと（既定）・種類ごと・すべて、
-// 並び順はあいう順（既定）・新しい順。
+// 並び順は名前順（既定）・登録順・最近見た順。
 // タスクとは別物：タスクに関連資料を足すとここにも入るだけで、ここで何をしてもタスクには影響しない。
 // 外した本は書庫（ふだんは出さない置き場）へ移り、書庫から消したときだけ本当に消える。
 
@@ -22,8 +22,10 @@ const LIB_ARRANGE = { person: "人ごと", kind: "種類ごと", all: "すべて
 // 探しているときの出し方と、打ち間違いも探すか
 const LIB_FOUND = { only: "それだけ並べる", pop: "棚のまま目立たせる" };
 const LIB_FUZZY = { on: "する", off: "しない" };
-const LIB_ORDER = { name: "あいう順", recent: "登録順", opened: "最近見た順" };
-const LIB_ORDER_TIP = { recent: "新しく登録した本から", opened: "最後に開いたのが新しい本から。開いたことのない本は後ろにあいう順" };
+// 名前順：日本語の並べ方の規則で、数字は数として比べる（v2、v10 の順）
+const LIB_COLLATOR = new Intl.Collator("ja", { numeric: true });
+const LIB_ORDER = { name: "名前順", recent: "登録順", opened: "最近見た順" };
+const LIB_ORDER_TIP = { recent: "新しく登録した本から", opened: "最後に開いたのが新しい本から。開いたことのない本は後ろに名前順" };
 // 本棚の 1 段の高さ（棚の上の縁か下の板を上下に引っ張って変える。背表紙はこの中で名前の長さに合わせて伸びる）
 const LIB_SHELF_MIN = 120;
 const LIB_SHELF_MAX = 720;
@@ -349,7 +351,7 @@ function lib_passes(it, except = "") {
 function lib_groups(items, tokens) {
   const shown = lib_in_place(items).filter((it) => lib_passes(it));
   for (const it of shown) it.match = lib_match(it, tokens);
-  const byTitle = (a, b) => a.title.localeCompare(b.title, "ja");
+  const byTitle = (a, b) => LIB_COLLATOR.compare(a.title, b.title);
   // 登録順は、新しく登録したものから（他の人の関連資料から作った本は日時がないので後ろ）
   const newest = (key) => (a, b) => (b[key] || "").localeCompare(a[key] || "") || byTitle(a, b);
   const byOrder = { name: byTitle, recent: newest("created_at"), opened: newest("opened_at") }[lib.order];
