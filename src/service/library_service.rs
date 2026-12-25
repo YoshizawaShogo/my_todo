@@ -5,6 +5,8 @@
 //! 同じ場所の関連資料を持つタスクは、探すため・見るためにだけ「タスク」として添える。
 //! 本棚から外した本は書庫（archived_at が入る）へ移り、書庫から消したときだけ本当に消える。
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -139,6 +141,26 @@ pub fn update(
     get(conn, id)
 }
 
+/// 場所ごとの、最後に開いた日時。自分の画面だけに出す（他の人が読む `list` には含めない）
+pub fn opened(conn: &Connection) -> ServiceResult<BTreeMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT location, opened_at FROM book_opened")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// 開いたことを覚える（場所は normalize_url でそろえたもの）。図書館にない場所は、`force` のときだけ
+/// （他の人の本。Jira の課題など、本ではないリンクまで覚えないように）
+pub fn mark_opened(conn: &Connection, location: &str, force: bool) -> ServiceResult<()> {
+    if force || contains(conn, location)? {
+        conn.execute(
+            "INSERT INTO book_opened (location, opened_at) VALUES (?1, ?2)
+             ON CONFLICT (location) DO UPDATE SET opened_at = excluded.opened_at",
+            params![location, now_text()],
+        )?;
+    }
+    Ok(())
+}
+
 /// 本当に消す。書庫にある本だけ（本棚の本は、先に書庫へ移す）。タスクの関連資料には残る
 pub fn delete(conn: &Connection, id: i64) -> ServiceResult<Book> {
     let book = get(conn, id)?;
@@ -204,6 +226,26 @@ mod tests {
         assert_eq!(get(&conn, b.id).unwrap().memo, "");
         undo_service::undo(&conn).unwrap();
         assert_eq!(list(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn opened_is_kept_apart_from_books_and_undo() {
+        let conn = db::open_in_memory().unwrap();
+        let (b, _) =
+            undo_service::record(&conn, "本", |c| add(c, "https://example.com/spec", "仕様"))
+                .unwrap();
+        assert!(opened(&conn).unwrap().is_empty());
+        // 本にない場所は覚えない。他の人の本（force）は覚える
+        mark_opened(&conn, "https://example.com/other", false).unwrap();
+        assert!(opened(&conn).unwrap().is_empty());
+        mark_opened(&conn, "https://example.com/other", true).unwrap();
+        mark_opened(&conn, &b.location, false).unwrap();
+        mark_opened(&conn, &b.location, false).unwrap();
+        assert_eq!(opened(&conn).unwrap().len(), 2);
+        // 元に戻すのは登録で、開いた記録は対象にならない
+        undo_service::undo(&conn).unwrap();
+        assert!(list(&conn).unwrap().is_empty());
+        assert_eq!(opened(&conn).unwrap().len(), 2);
     }
 
     #[test]

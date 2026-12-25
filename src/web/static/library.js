@@ -22,7 +22,8 @@ const LIB_ARRANGE = { person: "人ごと", kind: "種類ごと", all: "すべて
 // 探しているときの出し方と、打ち間違いも探すか
 const LIB_FOUND = { only: "それだけ並べる", pop: "棚のまま目立たせる" };
 const LIB_FUZZY = { on: "する", off: "しない" };
-const LIB_ORDER = { name: "あいう順", recent: "新しい順" };
+const LIB_ORDER = { name: "あいう順", recent: "登録順", opened: "最近見た順" };
+const LIB_ORDER_TIP = { recent: "新しく登録した本から", opened: "最後に開いたのが新しい本から。開いたことのない本は後ろにあいう順" };
 // 本棚の 1 段の高さ（棚の上の縁か下の板を上下に引っ張って変える。背表紙はこの中で名前の長さに合わせて伸びる）
 const LIB_SHELF_MIN = 120;
 const LIB_SHELF_MAX = 720;
@@ -45,6 +46,7 @@ const LIB_FIELDS = [
 
 const lib = {
   books: null, // 自分の本（/api/library）
+  opened: {}, // 場所 → 最後に自分が開いた日時（他の人の本も）
   raw: "",
   arrange: LIB_ARRANGE[load_json("library_arrange", "person")] ? load_json("library_arrange", "person") : "person",
   order: LIB_ORDER[load_json("library_order", "name")] ? load_json("library_order", "name") : "name",
@@ -128,6 +130,7 @@ function lib_items() {
   }
   for (const it of items) {
     it.kind = lib_kind(it.location);
+    it.opened_at = lib.opened[it.location] || null;
     it.openable = it.own || !unreachable_for_others(it.location);
     Object.assign(it, lib_split(it.location));
     it.shownLocation = it.location;
@@ -347,10 +350,9 @@ function lib_groups(items, tokens) {
   const shown = lib_in_place(items).filter((it) => lib_passes(it));
   for (const it of shown) it.match = lib_match(it, tokens);
   const byTitle = (a, b) => a.title.localeCompare(b.title, "ja");
-  // 新しい順は登録した日時で（他の人の関連資料から作った本は日時がないので後ろ）
-  const byOrder = lib.order === "recent"
-    ? (a, b) => (b.created_at || "").localeCompare(a.created_at || "") || byTitle(a, b)
-    : byTitle;
+  // 登録順は、新しく登録したものから（他の人の関連資料から作った本は日時がないので後ろ）
+  const newest = (key) => (a, b) => (b[key] || "").localeCompare(a[key] || "") || byTitle(a, b);
+  const byOrder = { name: byTitle, recent: newest("created_at"), opened: newest("opened_at") }[lib.order];
   if (lib.arrange === "all") return [{ key: "all", title: "すべて", items: [...shown].sort(byOrder) }];
   const groups = new Map();
   const order = lib.arrange === "kind"
@@ -363,14 +365,21 @@ function lib_groups(items, tokens) {
 
 // ---------- 描く ----------
 
+/// サーバーの応答を入れる。前と変わっていれば true
+function set_library(r) {
+  const raw = JSON.stringify(r);
+  if (raw === lib.raw) return false;
+  lib.raw = raw;
+  lib.books = r.books;
+  lib.opened = r.opened;
+  return true;
+}
+
 function render_library() {
   draw_library_bar();
   if (lib.books !== null) draw_library();
-  api("GET", "/library").then((books) => {
-    const raw = JSON.stringify(books);
-    if (raw === lib.raw) return;
-    lib.raw = raw;
-    lib.books = books;
+  api("GET", "/library").then((r) => {
+    if (!set_library(r)) return;
     if (state.tab === "library") {
       draw_library_bar();
       draw_library();
@@ -381,8 +390,8 @@ function render_library() {
 }
 
 function draw_library_bar() {
-  const sw = (id, labels, cur, set, counts = {}) => $(id).replaceChildren(...Object.entries(labels).map(([k, label]) =>
-    el("button", { type: "button", class: "small_button" + (k === cur ? " active" : ""), onclick: () => { set(k); render_library(); } },
+  const sw = (id, labels, cur, set, counts = {}, tips = {}) => $(id).replaceChildren(...Object.entries(labels).map(([k, label]) =>
+    el("button", { type: "button", class: "small_button" + (k === cur ? " active" : ""), title: tips[k], onclick: () => { set(k); render_library(); } },
       label + (counts[k] !== undefined ? `（${counts[k]}）` : ""))));
   const items = lib.books === null ? [] : lib_items();
   sw("lib_place", LIB_PLACE, lib.place, (k) => { lib.place = k; }, {
@@ -392,7 +401,7 @@ function draw_library_bar() {
   sw("lib_found", LIB_FOUND, lib.hitsOnly ? "only" : "pop", (k) => { lib.hitsOnly = k === "only"; save_json("library_hits_only", lib.hitsOnly); });
   sw("lib_fuzzy", LIB_FUZZY, lib.fuzzy ? "on" : "off", (k) => { lib.fuzzy = k === "on"; save_json("library_fuzzy", lib.fuzzy); });
   sw("lib_arrange", LIB_ARRANGE, lib.arrange, (k) => { lib.arrange = k; save_json("library_arrange", k); });
-  sw("lib_order", LIB_ORDER, lib.order, (k) => { lib.order = k; save_json("library_order", k); });
+  sw("lib_order", LIB_ORDER, lib.order, (k) => { lib.order = k; save_json("library_order", k); }, {}, LIB_ORDER_TIP);
   const here = lib_in_place(items);
   const toggle = (set, key, store) => { if (set.has(key)) set.delete(key); else set.add(key); save_json(store, [...set]); render_library(); };
   // チップ：どの種類があり得るかが分かるよう、0 冊のものも並べる（押せない）。数は、ほかの絞り込みを通った本のうち
@@ -466,12 +475,18 @@ function lib_tone(it) {
 }
 
 /// 本を開く（URL はふだんのブラウザ、ファイルの場所は Windows）
-function open_book(it) {
+/// 開けたら、最後に開いた日時をサーバーが覚えるので、読み直す
+async function open_book(it) {
   if (!it.openable) {
     toast(`${it.owner}の PC のファイルなので、ここからは開けません`, "error");
     return;
   }
-  open_external(it.location);
+  try {
+    await api("POST", "/open_url", { url: it.location, book: true });
+  } catch {
+    return; // 開けなかったことは api が知らせる
+  }
+  await refresh_library();
 }
 
 /// つながっているタスクを開く（一覧タブで選ぶ）
@@ -620,6 +635,7 @@ function show_book_cover(it, spine) {
         : el("div", { class: "lib_cover_name_text" }, it.title),
       el("div", { class: "lib_cover_place" }, lib_highlight(it.shownLocation, lib_place_marks(it))),
       el("div", {}, `${LIB_KIND[it.kind].label} ・ `, lib_highlight(it.owner, lib_field_marks(it, "owner")), "の本"),
+      el("div", { class: "lib_cover_opened" }, it.opened_at ? `最後に開いた日：${it.opened_at.slice(0, 10).replaceAll("-", "/")} ${it.opened_at.slice(11, 16)}` : "まだ開いていません"),
       it.own ? "" : el("div", { class: "lib_cover_note" },
         el("strong", {}, "編集できません（読み取り専用）"),
         el("div", {}, `${it.owner}のデータベースを読み込んで見せている本です。相手のデータを書き換えないよう、名前・メモの変更や書庫へ移すことはできません。`),
@@ -677,8 +693,7 @@ async function delete_book(it) {
 }
 
 async function refresh_library() {
-  lib.books = await api("GET", "/library");
-  lib.raw = JSON.stringify(lib.books);
+  set_library(await api("GET", "/library"));
   lib.drawn = "";
   draw_library_bar();
   draw_library();

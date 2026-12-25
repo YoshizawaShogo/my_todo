@@ -1896,6 +1896,7 @@ body.lib_resizing .lib_spine { transition: none; }
 .lib_cover_name { font: inherit; font-size: 16px; font-weight: 700; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
 .lib_cover_name:focus { border-color: var(--accent); outline: none; }
 .lib_cover_name_text { font-size: 16px; font-weight: 700; }
+.lib_cover_opened { font-size: 12px; color: var(--muted); }
 .lib_cover_note { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; font-size: 12px; line-height: 1.6; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .lib_cover_note strong { color: var(--text); font-size: 13px; }
 .lib_cover_place { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; user-select: all; }

@@ -593,11 +593,18 @@ async fn send_jira(State(s): State<AppState>, Json(q): Json<SendRequest>) -> Res
 #[derive(serde::Deserialize)]
 struct OpenUrl {
     url: String,
+    /// 図書館の本として開いたか（他の人の本は自分の図書館にないので、開いた日を覚えてよいかを画面が伝える）
+    #[serde(default)]
+    book: bool,
 }
 
 /// 画面の中のリンク・資料を開く。URL はふだんの既定のブラウザで（my_todo の窓にはログインの情報がないため）、
 /// ファイルの場所は Windows に任せて開く。プログラム・スクリプト・ショートカットは開かない（資料として開くものではない）
-async fn open_url(Json(req): Json<OpenUrl>) -> Result<StatusCode, ApiError> {
+/// 本（関連資料として開いたものも）なら、開けたときに日時を覚える
+async fn open_url(
+    State(s): State<AppState>,
+    Json(req): Json<OpenUrl>,
+) -> Result<StatusCode, ApiError> {
     let url = link_service::normalize_url(&req.url)?;
     if link_service::is_local_path(&url) && link_service::is_executable_path(&url) {
         return Err(ApiError(ServiceError::Invalid(
@@ -605,10 +612,12 @@ async fn open_url(Json(req): Json<OpenUrl>) -> Result<StatusCode, ApiError> {
         )));
     }
     // つながっていないサーバーの場所は待たされることがあるので、要求を受ける処理を止めない
-    tokio::task::spawn_blocking(move || super::open_external(&url))
+    let target = url.clone();
+    tokio::task::spawn_blocking(move || super::open_external(&target))
         .await
         .map_err(|e| ApiError(ServiceError::Invalid(e.to_string())))?
         .map_err(|e| ApiError(ServiceError::Invalid(e)))?;
+    with_conn(&s, |c| library_service::mark_opened(c, &url, req.book))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1411,8 +1420,21 @@ async fn title_for(location: &str, given: Option<String>) -> String {
 // ---------- 図書館 ----------
 
 /// 自分の図書館（他の人の分は /peers の board.books と関連資料から画面がまとめる）
-async fn get_library(State(s): State<AppState>) -> ApiResult<Vec<library_service::Book>> {
-    with_conn(&s, library_service::list).map(Json)
+async fn get_library(State(s): State<AppState>) -> ApiResult<Library> {
+    with_conn(&s, |c| {
+        Ok(Library {
+            books: library_service::list(c)?,
+            opened: library_service::opened(c)?,
+        })
+    })
+    .map(Json)
+}
+
+#[derive(serde::Serialize)]
+struct Library {
+    books: Vec<library_service::Book>,
+    /// 場所 → 最後に開いた日時（他の人の本も。開いたことがなければ載らない）
+    opened: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(serde::Deserialize)]
