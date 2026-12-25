@@ -500,19 +500,9 @@ function peer_link_mark(t) {
       ev.stopPropagation();
       if (n === 1 && unreachable_for_others(t.links[0].url)) toast("他の人の PC のファイルなので、ここからは開けません", "error");
       else if (n === 1) open_external(t.links[0].url);
-      else show_peer_links(t, ev);
+      else show_task_links(t, ev);
     },
   }, n === 1 ? "🔗" : `🔗${n}`)];
-}
-
-function show_peer_links(t, ev) {
-  document.querySelector(".peer_links")?.remove();
-  const box = el("div", { class: "load_panel peer_links", style: `position:fixed;left:${ev.clientX}px;top:${ev.clientY + 12}px;right:auto` },
-    el("div", { class: "load_panel_title" }, `${t.title} の関連資料`),
-    ...t.links.map((l) => resource_link(l.url, l.title, { peer: true })));
-  box.addEventListener("click", (e) => e.stopPropagation());
-  document.body.append(box);
-  setTimeout(() => document.addEventListener("click", () => box.remove(), { once: true }));
 }
 
 function toggle_in_set(set, key) {

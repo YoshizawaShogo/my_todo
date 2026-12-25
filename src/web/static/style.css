@@ -519,8 +519,8 @@ button.tag_chip:hover { border-color: currentColor; }
 .peer_saved { font-size: 11px; font-weight: normal; color: var(--muted); }
 .gantt_row.peer_header .peer_name { cursor: grab; }
 .gantt_row.peer_row, .gantt_row.peer_header { cursor: default; }
-.peer_links { width: auto; max-width: 420px; }
-.peer_links .link_title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task_links { position: fixed; right: auto; width: auto; max-width: 420px; }
+.task_links .link_title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gantt_row.peer_row:hover, .gantt_row.peer_header:hover { background: none; }
 /* 読めなかった人のファイル（画面の上に赤く） */
 .peer_errors { margin: 12px 40px 0; display: flex; flex-direction: column; gap: 4px; }

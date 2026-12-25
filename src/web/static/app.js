@@ -467,14 +467,40 @@ function link_mark(t) {
   const n = t.links.length;
   return [el("span", {
     class: "link_mark",
-    title: "関連資料：\n" + t.links.map((l) => `・${l.title}`).join("\n") + (n === 1 ? "\n（クリックで開く）" : "\n（クリックで詳細に一覧）"),
+    title: "関連資料：\n" + t.links.map((l) => `・${l.title}`).join("\n") + (n === 1 ? "\n（クリックで開く）" : "\n（クリックで一覧）"),
     onclick: (ev) => {
       ev.stopPropagation();
       if (n === 1) open_external(t.links[0].url);
-      else if (t.peer) select_peer(t);
-      else select(t.id, ev);
+      else show_task_links(t, ev);
     },
   }, n === 1 ? "🔗" : `🔗${n}`)];
+}
+
+/// 関連資料が 2 件以上のタスクの 🔗 を押したとき：押した所に一覧を出す（選ぶと開いて閉じる。外を押すか Esc でも閉じる）
+let closeTaskLinks = () => {};
+function show_task_links(t, ev) {
+  closeTaskLinks();
+  const box = el("div", { class: "load_panel task_links" },
+    el("div", { class: "load_panel_title" }, `${t.title} の関連資料`),
+    ...t.links.map((l) => resource_link(l.url, l.title, { peer: Boolean(t.peer) })));
+  const outside = (e) => { if (!box.contains(e.target)) close(); };
+  const esc = (e) => { if (e.key === "Escape") close(); };
+  const close = () => {
+    box.remove();
+    document.removeEventListener("pointerdown", outside, true);
+    document.removeEventListener("keydown", esc, true);
+    closeTaskLinks = () => {};
+  };
+  closeTaskLinks = close;
+  box.addEventListener("click", (e) => { if (e.target.closest("a")) close(); });
+  document.body.append(box);
+  // 画面の下（線表の「その他」など）や右の端で押したときは、はみ出さないよう上・左に寄せる
+  const { width, height } = box.getBoundingClientRect();
+  const below = ev.clientY + 12;
+  box.style.left = `${Math.max(8, Math.min(ev.clientX, window.innerWidth - width - 8))}px`;
+  box.style.top = `${below + height + 8 <= window.innerHeight ? below : Math.max(8, ev.clientY - height - 12)}px`;
+  document.addEventListener("pointerdown", outside, true);
+  document.addEventListener("keydown", esc, true);
 }
 
 function tag_filter_chip(t, selected, onToggle) {
