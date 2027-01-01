@@ -2,7 +2,7 @@
 # https://embarkstudios.github.io/cargo-deny/
 
 [graph]
-# 使う環境（会社の Windows）と、開発に使う環境（WSL の Linux）だけを見る
+# 使う環境（Windows）と、開発に使う環境（WSL の Linux）だけを見る
 targets = [
     "x86_64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",

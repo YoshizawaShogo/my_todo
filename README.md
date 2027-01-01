@@ -4,6 +4,24 @@
 
 操作の説明はアプリの「ヘルプ」タブにある。仕様と構成は [docs/design.md](docs/design.md)、なぜそう作ったかは [docs/design_intent.md](docs/design_intent.md)。
 
+## ダウンロード
+
+[Releases](https://github.com/YoshizawaShogo/my_todo/releases) の `my_todo.exe` を、好きなフォルダに置いてダブルクリックで使う。exe は GitHub Actions がこのリポジトリのソースから作っている。
+
+ダウンロードしたものが同じファイルかは、PowerShell で SHA-256 を出して、Releases に書いてある値と見比べる。
+
+```
+Get-FileHash my_todo.exe
+```
+
+[GitHub CLI](https://cli.github.com/) があれば、このリポジトリで作られた exe だという証明書も確かめられる。
+
+```
+gh attestation verify my_todo.exe --repo YoshizawaShogo/my_todo
+```
+
+新しい版を配るときは、`Cargo.toml` の `version` を上げてコミットし、同じ番号のタグ（`v0.1.0` など）を push する。
+
 ## 起動
 
 ```
