@@ -185,6 +185,7 @@ mod win {
     use windows_sys::Win32::Foundation::{
         GetLastError, HWND, INVALID_HANDLE_VALUE, LPARAM, WPARAM,
     };
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
     use windows_sys::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
         CoUninitialize,
@@ -202,7 +203,8 @@ mod win {
         BringWindowToTop, EnumWindows, GW_OWNER, GetClassNameW, GetForegroundWindow, GetWindow,
         GetWindowTextLengthW, GetWindowThreadProcessId, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
         IsWindowVisible, LR_DEFAULTCOLOR, LoadImageW, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE,
-        SW_SHOWNORMAL, SendMessageW, SetForegroundWindow, ShowWindow, WM_SETICON,
+        SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+        SetForegroundWindow, SetWindowPos, ShowWindow, WM_SETICON,
     };
     use windows_sys::core::{GUID, PCWSTR};
 
@@ -311,6 +313,36 @@ mod win {
             SetForegroundWindow(hwnd);
         }
         true
+    }
+
+    /// 前の大きさと場所で開いた窓を整える：前に最大化していたら最大化し、
+    /// 外したモニターなど見えない場所に開いていたら、メインの画面に戻す
+    pub fn settle_window(pid: u32, maximize: bool) {
+        // 窓が出るまで待つ（10 秒まで）
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let Some((hwnd, _)) = browser_windows().into_iter().find(|(_, p)| *p == pid) else {
+                continue;
+            };
+            // SAFETY: hwnd は今列挙した窓。閉じられていても、下の関数は失敗するだけ
+            unsafe {
+                if MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null() {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        40,
+                        40,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER,
+                    );
+                }
+                if maximize {
+                    ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+                }
+            }
+            return;
+        }
     }
 
     /// プロセス `pid`（my_todo 専用に起動したブラウザ）の窓のうち、まだ my_todo の印がないものに付ける。付けた数を返す。

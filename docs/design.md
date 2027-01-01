@@ -8,7 +8,7 @@
 
 `http://127.0.0.1:8765/` で待ち受け、画面が自動で開く。127.0.0.1 以外からは接続できない。
 
-Windows では、画面を既定のブラウザの my_todo 専用の窓（`--app`。タブもアドレス欄もない、my_todo を見るためだけの窓。最大化）で開く。既定のブラウザが Chromium 系（Chrome・Edge・Brave・Vivaldi）なら、ふだんの窓と混ざらないよう、プロファイルを my_todo 専用（`%LOCALAPPDATA%\my_todo\browser\chrome` など）にして起動し、その窓に my_todo の印（タスクバーの見分けの AppUserModelID・ピン留めしたときに起動する exe・名前・exe のアイコン）を付ける。タスクバーでは Chrome ではなく my_todo として並ぶ（窓をタスクバーにピン留めすると、押せば my_todo が起動する）。Chromium 系でなければ（Firefox など）、ふつうに既定のブラウザで開く。WSL などほかの環境でも既定のブラウザで開く。画面の中のリンク（関連資料・Jira・ライセンスのソースコード）は、ログインの情報があるふだんの既定のブラウザで開く（アプリが開く。`POST /api/open_url`。http(s) とファイルの場所だけ。Windows では ShellExecute、WSL では rundll32 に文字列をそのまま渡す。cmd の start は & を区切りとして読むので使わない）。
+Windows では、画面を既定のブラウザの my_todo 専用の窓（`--app`。タブもアドレス欄もない、my_todo を見るためだけの窓）で開く。大きさと場所は前に閉じたときのもの（最初の 1 回は最大化）。Chromium は専用のプロファイルに記録するが、名前 127.0.0.1 の点で入れ子に書いてしまい自分では読めないので、my_todo が読んで渡す。外したモニターの場所なら、メインの画面に戻す。既定のブラウザが Chromium 系（Chrome・Edge・Brave・Vivaldi）なら、ふだんの窓と混ざらないよう、プロファイルを my_todo 専用（`%LOCALAPPDATA%\my_todo\browser\chrome` など）にして起動し、その窓に my_todo の印（タスクバーの見分けの AppUserModelID・ピン留めしたときに起動する exe・名前・exe のアイコン）を付ける。タスクバーでは Chrome ではなく my_todo として並ぶ（窓をタスクバーにピン留めすると、押せば my_todo が起動する）。Chromium 系でなければ（Firefox など）、ふつうに既定のブラウザで開く。WSL などほかの環境でも既定のブラウザで開く。画面の中のリンク（関連資料・Jira・ライセンスのソースコード）は、ログインの情報があるふだんの既定のブラウザで開く（アプリが開く。`POST /api/open_url`。http(s) とファイルの場所だけ。Windows では ShellExecute、WSL では rundll32 に文字列をそのまま渡す。cmd の start は & を区切りとして読むので使わない）。
 
 画面は 1 つだけ開く：同じブラウザで my_todo の画面がもう開いていれば、あとから開いた画面は自分で閉じる（閉じられないときは「ほかのタブで開いています」とだけ出す）。
 

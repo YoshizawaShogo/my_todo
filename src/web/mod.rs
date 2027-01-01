@@ -281,6 +281,39 @@ async fn wait_until_reachable(url: &str) {
 #[cfg(windows)]
 const HANDED_OFF_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// 前に閉じたときの窓の大きさと場所（ブラウザの単位のまま。最大化していたら、その前の大きさ）
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+struct SavedWindow {
+    left: i64,
+    top: i64,
+    width: i64,
+    height: i64,
+    maximized: bool,
+}
+
+/// ブラウザの設定（JSON）から、my_todo の窓の記録を読む。
+/// Chromium は閉じたときに記録するが、名前（127.0.0.1_/）の点を区切りとして入れ子に書いてしまい、
+/// 開くときに自分では見つけられない。なので、こちらで読んで開くときに渡す
+#[cfg(any(windows, test))]
+fn saved_window(preferences: &str) -> Option<SavedWindow> {
+    let all: serde_json::Value = serde_json::from_str(preferences).ok()?;
+    let apps = all.pointer("/browser/app_window_placement")?;
+    let saved = apps
+        .get("127.0.0.1_/")
+        .or_else(|| apps.pointer("/127/0/0/1_~1"))?;
+    let n = |key: &str| saved.get(key)?.as_i64();
+    let (left, top) = (n("left")?, n("top")?);
+    let window = SavedWindow {
+        left,
+        top,
+        width: n("right")? - left,
+        height: n("bottom")? - top,
+        maximized: saved.get("maximized")?.as_bool()?,
+    };
+    (window.width >= 200 && window.height >= 150).then_some(window)
+}
+
 /// 既定のブラウザの my_todo 専用の窓で開く（Windows）。--app で、タブもアドレス欄もない my_todo を見るためだけの窓にする。
 /// 画面の中のリンクはこの窓では開かず、ふだんの既定のブラウザで開く（open_external。ログインの情報はそちらにあるため）。
 /// 既定のブラウザが Chrome・Edge など（Chromium 系）なら、ふだんの窓と混ざらないよう、設定・履歴・ログインの置き場所
@@ -293,13 +326,22 @@ fn open_app_window(url: &str, activity: Option<Arc<Activity>>) -> Option<u32> {
         open_url(url);
         return None;
     };
+    let saved = std::fs::read_to_string(profile.join("Default").join("Preferences"))
+        .ok()
+        .and_then(|text| saved_window(&text));
+    // 前に閉じたときの大きさと場所で開く。記録がなければ（最初の 1 回）最大化する。
+    // 最大化は大きさと一緒に渡すと効かないので、開いてから win::settle_window がする
+    let size = match &saved {
+        Some(w) => vec![
+            format!("--window-position={},{}", w.left, w.top),
+            format!("--window-size={},{}", w.width, w.height),
+        ],
+        None => vec!["--start-maximized".to_string()],
+    };
     let spawned = Command::new(browser)
         .arg(format!("--user-data-dir={}", profile.display()))
-        .args([
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--start-maximized",
-        ])
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .args(size)
         .arg(format!("--app={url}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -313,6 +355,9 @@ fn open_app_window(url: &str, activity: Option<Arc<Activity>>) -> Option<u32> {
         }
     };
     let pid = child.id();
+    if let Some(w) = saved {
+        std::thread::spawn(move || crate::win::settle_window(pid, w.maximized));
+    }
     let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
     // 窓に印を付ける。あとから開いた窓（タブを引き出したときなど）にも付けるので、ブラウザが動いている間は見回る
     let watching = running.clone();
@@ -694,6 +739,7 @@ async fn static_file(Path(file): Path<String>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::is_local_host;
+    use super::{SavedWindow, saved_window};
 
     #[test]
     fn host_must_be_local_and_same_port() {
@@ -703,5 +749,38 @@ mod tests {
         assert!(!is_local_host("localhost", 8765));
         assert!(!is_local_host("evil.example.com:8765", 8765));
         assert!(!is_local_host("127.0.0.1.evil.example.com:8765", 8765));
+    }
+
+    #[test]
+    fn saved_window_is_read_from_nested_or_plain_key() {
+        let place = r#"{"left":200,"top":120,"right":1300,"bottom":880,"maximized":true}"#;
+        let want = Some(SavedWindow {
+            left: 200,
+            top: 120,
+            width: 1100,
+            height: 760,
+            maximized: true,
+        });
+        let of = |apps: String| {
+            saved_window(&format!(
+                r#"{{"browser":{{"app_window_placement":{apps}}}}}"#
+            ))
+        };
+        // Chromium が点で入れ子にした形と、直ったときの形
+        assert_eq!(
+            of(format!(r#"{{"127":{{"0":{{"0":{{"1_/":{place}}}}}}}}}"#)),
+            want
+        );
+        assert_eq!(of(format!(r#"{{"127.0.0.1_/":{place}}}"#)), want);
+        // 記録がない・こわれている・小さすぎるときは使わない
+        assert_eq!(of("{}".into()), None);
+        assert_eq!(saved_window("こわれた"), None);
+        assert_eq!(
+            of(
+                r#"{"127.0.0.1_/":{"left":0,"top":0,"right":50,"bottom":20,"maximized":false}}"#
+                    .into()
+            ),
+            None
+        );
     }
 }
